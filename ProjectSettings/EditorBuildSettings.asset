@@ -1,0 +1,26 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1045 &1
+EditorBuildSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Scenes/Title.unity
+    guid: df5edec1807a4324d8ceb860288cf979
+  - enabled: 0
+    path: Assets/Scenes/FunkasMovment.unity
+    guid: 9da1123d38e6463439a03a3927432932
+  - enabled: 1
+    path: Assets/Scenes/Chase.unity
+    guid: ccfab008fc03c11489847999ffc7218d
+  - enabled: 1
+    path: Assets/Scenes/IceField.unity
+    guid: de758b058f10777428687b49cb5774ae
+  m_configObjects:
+    com.unity.adaptivePerformance.basic.provider_settings: {fileID: 11400000, guid: 2f5388fffbbf1f542b61c62b31f6343c,
+      type: 2}
+    com.unity.adaptiveperformance.loader_settings: {fileID: 11400000, guid: 5e3b02061d4884a479d64708341983e7,
+      type: 2}
+    com.unity.adaptiveperformance.simulator.provider_settings: {fileID: 11400000,
+      guid: d1ba8ea6a485805419a09acf2c22d8b9, type: 2}

@@ -1,0 +1,67 @@
+# Unity-generated caches and local settings
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emory[Cc]aptures/
+/[Pp]rofiler[Cc]aptures/
+
+# Build output and generated Burst plugins
+/[Bb]in/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ww]in[Bb]uild/
+/Data/Plugins/
+/*_BackUpThisFolder_ButDontShipItWithYourGame/
+/*_BurstDebugInformation_DoNotShip/
+*.apk
+*.aab
+*.unitypackage
+
+# Generated IDE files and machine-specific state
+/.vs/
+/.idea/
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.opendb
+*.VC.db
+*.csproj.meta
+*.unityproj.meta
+*.sln.meta
+*.slnx.meta
+*.pidb.meta
+
+# Keep shared VS Code configuration
+/.vscode/*
+!/.vscode/settings.json
+!/.vscode/tasks.json
+!/.vscode/launch.json
+!/.vscode/extensions.json
+/.history/
+
+# Local diagnostics and OS files
+/sysinfo.txt
+/mono_crash.*
+*.log
+Thumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+
+# Local signing keys and environment overrides
+.env
+.env.local
+.env.*.local
+*.jks
+*.keystore
+
+# Assets (including native plugins and .meta files), Packages, and
+# ProjectSettings are project inputs and must remain versioned.
