@@ -1,0 +1,138 @@
+PERMAFROST OPTIONS
+
+Open Options on the title screen, or Options & Keybindings in the Escape pause
+menu in IceField and Chase. Settings apply immediately and are saved locally
+between scenes and game sessions.
+
+Display: borderless fullscreen or windowed; 720p, 1080p, or 1440p rendering;
+VSync; 60, 120, or 240 FPS cap (the cap is effective when VSync is off).
+Defaults: borderless fullscreen, 1080p, VSync on, 120 FPS cap.
+Fullscreen and resolution changes apply in standalone builds, not the Editor.
+
+Gameplay: master volume (80%), mouse sensitivity (0.050), field of view (80),
+invert look Y (off), and hold/toggle crouch (toggle). Speed-based FOV increases
+still apply on top of the chosen base field of view.
+
+Keybindings: select a movement direction, jump, sprint, crouch/slide, grapple,
+retract, equip grapple, empty hands, or communications, then press a keyboard key or mouse
+button. Escape cancels without changing the binding; duplicate keys are
+rejected, including keys already used by a movement direction. Escape remains
+reserved for the pause menu. Existing controller bindings are preserved.
+Defaults retain the original controls: WASD, Space, Shift, Caps Lock, left/right
+mouse buttons, G, H, and C, respectively.
+
+Reset Settings & Keys restores display/gameplay preferences and default
+bindings. The independently saved UI font choices are unchanged.
+
+UI FONTS / METAL PANELS
+
+Three font selectors at the top of shared Options cycle available faces:
+Console (computer/communications text and logs), Title (title and OPTIONS
+headings), and Buttons (generic buttons, settings and crosshair controls).
+Selections apply immediately, save independently across scenes/restarts, and
+are not reset by Reset Settings & Keys. Existing title-font preferences migrate
+automatically. Standard is always available; unavailable saved font IDs fall
+back safely, and a selected face missing glyphs falls back to Standard for the
+affected label without altering the original communication or settings text.
+Diagnostics are logged once rather than on every frame.
+UIFontGlyphCoverage records Unicode character-map ranges from the unchanged
+supplied/bundled files, because the font engine can report fallback glyphs as
+present. Refresh this coverage metadata if replacing a font binary. The demo
+face has a limited character set; affected labels intentionally use Standard.
+
+The nine supplied fonts were copied intact into Resources/UIFontFiles.
+CS Amone is a DEMO; Pixel Space explicitly permits PERSONAL USE ONLY.
+Commercial/redistribution rights for all supplied files are unverified.
+See FONT_NOTICES.txt for preserved embedded copyright/license notices and URLs.
+Do not distribute a commercial build on the assumption that importing fonts
+grants rights. Existing bundled faces and their notices remain available.
+
+Options controls are horizontally compressed within a larger 1760x1000 metal
+backplate. SettingsSteel now uses a 2x2 grid: 880x500 plates, eight times the
+old 220x250 plate area. Rough metal and irregular welded seams replace the
+ribbed button finish on panels. Bolt scale is 0.07 (about 6px heads, formerly
+40px) and bevel strength 0.12, with shallow edges rather than deep frames.
+Crosshair settings share this background. Ordinary title and gameplay buttons
+retain their original one-sheet finish, bolts and bevels.
+
+RUNTIME PAUSE
+
+IceField and Chase disable the serialized legacy pause panel and build a simple
+720x580 runtime pause panel matching the title/buttons and welded settings
+background. Resume, Options & Keybindings, and Exit to Menu are the only main
+actions. Escape backs out of crosshair settings, then options; it cancels exit
+confirmation without resuming. Escape/Resume closes the main pause panel and
+restores the cursor and time scale captured on opening (including slow motion).
+Exiting to Title requires confirmation and resets pause/time/cursor safely.
+An active rebind or communication archive owns Escape ahead of the pause menu.
+Disabling/destroying the pause controller releases its owned pause. Legacy
+PauseMenu callbacks delegate to this runtime menu and cannot revive old controls.
+
+SCRAP TEST STATIONS
+
+In Scrap Test, press E near a station's green button or click it to regenerate
+that station's piece. Press R at the assembly or wreck station to damage its
+piece. The bottom-left "Generate damaged assemblies / wrecks" toggle applies
+to future regenerations, not pieces already present.
+
+Title, IceField, and Chase share the StarSkybox galaxy and animated aurora.
+Galaxy intensity and Aurora intensity can be tuned on StarSkybox.mat; the title
+planet background exposes matching shader properties and uses the same sky
+functions. The title's existing steel-button shader and finishes are retained.
+Aurora defaults are a narrow, faint ribbon: intensity 0.12 and width 0.005
+(previous intensity 0.8 and ribbon falloff width about 0.022).
+The sky has no diffuse ambient fill, galaxy haze, or aurora veil. The galaxy is
+represented by clustered colored stars, with color confined to the narrow
+aurora. Three localized arcs taper out in separate sky sectors; folded lower
+edges, fine vertical rays and varying curtain lengths provide structure rather
+than a single screen-spanning line. Curtains have hard spatial bounds, with no
+diffuse atmospheric fill. Their green/cyan/violet gradient drifts slowly (about
+8.7 minutes per color cycle), independently of subtle folding movement.
+
+CROSSHAIR SETTINGS
+
+Choose Crosshair Settings within title Options or in-game Options & Keybindings.
+There is no independent crosshair keyboard menu: C is reserved for communications
+unless rebound. Escape/Back returns from the crosshair editor to unified options
+without resuming the game or changing the cursor state.
+
+The themed editor retains multiple layers, copy/remove/add, visibility, square/
+circle/triangle/diamond shapes, filled/outlined shapes, border thickness, X/Y
+offsets, width/height, rotation, HSV color gradients, sliders and numeric fields.
+Opacity and a live preview are also available. Changes save automatically and
+apply to gameplay across Title, IceField, Chase, and application restarts.
+Restore Standard Dot resets just the crosshair; Reset Settings & Keys also
+restores the standard crosshair.
+
+Named presets support searching, saving, and loading the existing JSON parts
+format. New presets are written to Application.persistentDataPath/Crosshairs
+rather than the installed StreamingAssets folder. Existing bundled/legacy JSON
+presets in StreamingAssets/Crosshairs, including dot.json, remain readable;
+a writable user preset with the same name takes precedence.
+
+COMMUNICATIONS
+
+IceField and Chase have a compact 254x244 top-left metal radio housing, with
+a speaker grille, physical dial faces, antenna and incoming/playback status LED.
+The right dial tracks the actual master volume setting; the dials are visual
+indicators, not new audio sources or replacement controls. Press C (or
+the configured Communications key) to open the archive. With a menu already
+paused, the unit can also be clicked with the unlocked cursor.
+New messages display an incoming notification and unread count; opening or
+selecting an entry marks it read. Long messages and the archive list scroll.
+Replay Audio plays the entry's actual AudioClip; the same button stops it.
+Closing the archive stops playback and restores the previous pause/cursor
+state. Escape closes just the archive, not the underlying pause menu.
+Replay respects master volume. No messages or audio logs are fabricated or
+automatically seeded.
+
+Gameplay scripts can deliver data at any time:
+  Communications.Receive(stableId, sender, title, text, optionalAudioClip);
+or create a Permafrost/Communication Log asset and call:
+  Communications.Receive(logAsset);
+IDs are unique and idempotent; repeated delivery keeps the original entry and
+read state. Supply a title, stable ID, and text or an AudioClip.
+Communications.Archive, UnreadCount, Received, and Changed expose the session
+archive to gameplay scripts. Logs and clips survive scene changes, including
+visits to Title, but are intentionally not saved between application sessions.
+Call Communications.ClearArchive() when beginning a fresh game if desired.

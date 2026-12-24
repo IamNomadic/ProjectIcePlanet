@@ -1,0 +1,61 @@
+SUPPLIED FONT NOTICES / LICENSING LIMITATIONS
+
+The nine binaries in Assets/Resources/UIFontFiles were supplied locally by the
+user and copied unchanged. The following notices were read from their embedded
+OpenType name tables; embedded metadata remains in each original binary.
+This import does NOT establish commercial, redistribution, or embedding rights.
+Obtain the applicable license from each author before publishing/distributing a
+build, especially commercially. No license agreement was provided with these
+files. Absence of an embedded license is NOT permission to use commercially.
+
+CsAmoneSlitscanRegularDemo-KVYaX.otf
+Family: CS Amone Demo; full name: CS Amone Slitscan Regular Demo.
+Copyright © 2026 by Craft Supply Co. All rights reserved.
+Explicitly a DEMO font. No license text or license URL was embedded.
+Treat as evaluation/demo only until the supplier grants the required rights.
+
+CyberHorizon-ARAvL.ttf
+Family/full name: Cyber Horizon.
+©2025. Shanaf Studio.
+Embedded license: Use of fonts in accordance with the terms and conditions in the agreement.
+Embedded license URL: https://putracetol.com/licenses/
+The referenced agreement was not supplied; commercial rights are unverified.
+
+DeliriumNcv-Vm5e.ttf
+Family/full name: DELIRIUM NCV.
+Copyright (c) 2015 by The Fontry. All rights reserved.
+No license text or URL was embedded; rights must be confirmed with the author.
+
+DeliriumNeonNcv-J1AK.ttf
+Family/full name: DELIRIUM NEON NCV.
+Copyright (c) 2015 by The Fontry. All rights reserved.
+No license text or URL was embedded; rights must be confirmed with the author.
+
+Excludeditalic-jEr99.ttf
+Family/full name: ExcludedItalic.
+Copyright (c) 2020, Foyezes
+No license text or URL was embedded; rights must be confirmed with the author.
+
+Excluded-z8XrX.ttf
+Family/full name: Excluded.
+Copyright (c) 2020, Foyezes
+No license text or URL was embedded; rights must be confirmed with the author.
+
+PixelSpaceFreePersonalUseR-zrppw.ttf
+Family: Pixel Space; full name: Pixel Space Free Personal Use R.
+Copyright (c) 2024 by Dikas Studio. All rights reserved.
+Embedded license: Personal Use
+Embedded license URL: https://dikasstudio.com/license/
+PERSONAL USE ONLY. This does not grant commercial or redistribution rights.
+
+NeotechRegular-YqpMv.ttf
+Family: Neotech; full name: Neotech Regular.
+Copyright © 2026 by Masyafi Studio
+No license text or URL was embedded; rights must be confirmed with the author.
+
+FutechRegular-6RWrM.ttf
+Family: Futech; full name: Futech Regular.
+Copyright © 2026 by Masyafi Studio
+No license text or URL was embedded; rights must be confirmed with the author.
+
+Existing bundled fonts and their existing licenses/notices are unchanged.

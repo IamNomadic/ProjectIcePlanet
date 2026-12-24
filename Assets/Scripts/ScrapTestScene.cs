@@ -16,6 +16,9 @@ public sealed class ScrapTestScene : MonoBehaviour
     private Material buttonMaterial;
     private Camera view;
     private int focusedStation = -1;
+    [SerializeField] private bool generateDamagedAssemblies;
+    [SerializeField, Range(0.01f, 0.5f)] private float damageFraction = 0.2f;
+    private Material smoke;
 
     private void Start()
     {
@@ -32,6 +35,10 @@ public sealed class ScrapTestScene : MonoBehaviour
         ground.SetColor("_BaseColor", new Color(0.19f, 0.23f, 0.26f));
         buttonMaterial = new Material(shader) { name = "Regenerate button" };
         buttonMaterial.SetColor("_BaseColor", new Color(0.1f, 0.8f, 0.55f));
+        Shader particles = Resources.Load<Shader>("ScrapParticles");
+        if (particles == null || !particles.isSupported)
+            throw new InvalidOperationException("Scrap Test requires the scrap particle shader.");
+        smoke = new Material(particles);
         RenderSettings.ambientMode = AmbientMode.Flat;
         RenderSettings.ambientLight = new Color(0.65f, 0.7f, 0.8f);
         RenderSettings.fog = false;
@@ -62,6 +69,7 @@ public sealed class ScrapTestScene : MonoBehaviour
             label.transform.position = new Vector3(stationX[index], 2.2f, -0.2f);
             TextMesh text = label.GetComponent<TextMesh>();
             text.text = size + "\n[E] Regenerate";
+            if (index >= (int)FallingScrap.ScrapSize.ShipAssembly) text.text += "\n[R] Damage";
             text.anchor = TextAnchor.MiddleCenter;
             text.alignment = TextAlignment.Center;
             text.fontSize = 48;
@@ -93,38 +101,46 @@ public sealed class ScrapTestScene : MonoBehaviour
         scrap.transform.position += new Vector3(stationX[index], 0f, 8f + dimensions.z * 0.5f);
         scrap.enabled = false;
         if (index >= (int)FallingScrap.ScrapSize.ShipAssembly)
-            OpenEntrance(scrap, display.transform, index == (int)FallingScrap.ScrapSize.ShipWreck ? 24f : 12f);
+        {
+            CreateEntranceAccessRamp(scrap, display.transform);
+            if (generateDamagedAssemblies) DamageAssembly(index);
+        }
     }
 
-    private void OpenEntrance(FallingScrap scrap, Transform display, float roomSize)
+    public void DamageAssembly(int index)
     {
-        Vector3 frontCell = Vector3.one * float.PositiveInfinity;
-        foreach (BoxCollider cell in scrap.GetComponents<BoxCollider>())
+        if (index < (int)FallingScrap.ScrapSize.ShipAssembly || index >= displays.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), "Select an assembly or wreck station.");
+        FallingScrap scrap = displays[index].GetComponentInChildren<FallingScrap>();
+        scrap.InitializeDamageEffects(smoke, 1f);
+        scrap.ApplyInitialDamage(damageFraction);
+    }
+
+    private void CreateEntranceAccessRamp(FallingScrap scrap, Transform display)
+    {
+        Transform entrance = null;
+        foreach (Transform threshold in scrap.transform.Find("Ship assembly/Entrances"))
         {
-            if (cell.size.y >= 1f || cell.center.y >= 0f) continue;
-            if (cell.center.z < frontCell.z ||
-                (cell.center.z == frontCell.z && cell.center.x < frontCell.x))
-                frontCell = cell.center;
+            if (scrap.transform.InverseTransformPoint(threshold.position).y >= 0f ||
+                Vector3.Dot(threshold.forward, scrap.transform.forward) < 0.9f) continue;
+            if (entrance == null || threshold.position.z < entrance.position.z) entrance = threshold;
         }
-        if (float.IsPositiveInfinity(frontCell.x))
-            throw new InvalidOperationException("The display assembly has no ground-floor room.");
-        float x = scrap.transform.TransformPoint(frontCell).x;
-        const float floor = 1.08f;
-        float bevel = roomSize * 0.25f;
-        Bounds entrance = new Bounds(new Vector3(x, floor + 1.7f, 8f + bevel * 0.5f),
-            new Vector3(3f, 3.2f, bevel + 2.2f));
-        Physics.SyncTransforms();
-        foreach (Collider part in scrap.transform.Find("Ship assembly").GetComponentsInChildren<Collider>())
-        {
-            Bounds bounds = part.bounds;
-            if (!entrance.Intersects(bounds) || bounds.max.y <= floor + 0.01f) continue;
-            part.gameObject.SetActive(false);
-        }
-        float run = bevel + 6f;
+        if (entrance == null)
+            throw new InvalidOperationException("The display assembly has no ground-floor front entrance.");
+        Renderer[] parts = entrance.GetComponentsInChildren<Renderer>();
+        Bounds bounds = parts[0].bounds;
+        foreach (Renderer part in parts) bounds.Encapsulate(part.bounds);
+        const float start = 4f;
+        const float thickness = 0.2f;
+        float floor = bounds.max.y;
+        float run = bounds.min.z - start;
         float angle = Mathf.Atan2(floor, run) * Mathf.Rad2Deg;
-        GameObject ramp = Box("Walk-in access ramp", display, new Vector3(x, floor * 0.5f - 0.1f, 4f + run * 0.5f),
-            new Vector3(3f, 0.2f, Mathf.Sqrt(run * run + floor * floor)), metal);
-        ramp.transform.rotation = Quaternion.Euler(-angle, 0f, 0f);
+        Quaternion rotation = Quaternion.Euler(-angle, 0f, 0f);
+        GameObject ramp = Box("Walk-in access ramp", display,
+            new Vector3(entrance.position.x, floor * 0.5f, start + run * 0.5f) -
+                rotation * Vector3.up * (thickness * 0.5f),
+            new Vector3(3f, thickness, Mathf.Sqrt(run * run + floor * floor)), metal);
+        ramp.transform.rotation = rotation;
     }
 
     private static GameObject Box(string name, Transform parent, Vector3 position, Vector3 size, Material material)
@@ -140,7 +156,7 @@ public sealed class ScrapTestScene : MonoBehaviour
 
     private void Update()
     {
-        if (view == null) return;
+        if (view == null || Time.timeScale <= 0f) return;
         focusedStation = -1;
         if (Physics.Raycast(view.transform.position, view.transform.forward, out RaycastHit hit, 4f,
             ~(1 << player.gameObject.layer), QueryTriggerInteraction.Ignore))
@@ -148,6 +164,9 @@ public sealed class ScrapTestScene : MonoBehaviour
         bool pressed = (Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame) ||
             (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame);
         if (focusedStation >= 0 && pressed) Regenerate(focusedStation);
+        if (focusedStation >= (int)FallingScrap.ScrapSize.ShipAssembly &&
+            Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame)
+            DamageAssembly(focusedStation);
         if (player.transform.position.y < -10f)
         {
             Rigidbody body = player.GetComponent<Rigidbody>();
@@ -158,12 +177,16 @@ public sealed class ScrapTestScene : MonoBehaviour
 
     private void OnGUI()
     {
+        if (Time.timeScale <= 0f) return;
         GUI.Label(new Rect(16f, 16f, 800f, 30f),
             "SCRAP TEST  |  Normal movement controls  |  Look at a green button and press E or click to regenerate.");
         GUI.Label(new Rect(Screen.width * 0.5f - 5f, Screen.height * 0.5f - 10f, 20f, 20f), "+");
+        generateDamagedAssemblies = GUI.Toggle(new Rect(16f, Screen.height - 45f, 380f, 30f),
+            generateDamagedAssemblies, "Generate damaged assemblies / wrecks");
         if (focusedStation >= 0)
             GUI.Label(new Rect(Screen.width * 0.5f - 120f, Screen.height * 0.5f + 25f, 300f, 30f),
-                "[E / Click] Regenerate " + (FallingScrap.ScrapSize)focusedStation);
+                "[E / Click] Regenerate " + (FallingScrap.ScrapSize)focusedStation +
+                (focusedStation >= (int)FallingScrap.ScrapSize.ShipAssembly ? "  [R] Damage" : ""));
     }
 
     private void OnDestroy()
@@ -171,5 +194,6 @@ public sealed class ScrapTestScene : MonoBehaviour
         if (metal != null) Destroy(metal);
         if (ground != null) Destroy(ground);
         if (buttonMaterial != null) Destroy(buttonMaterial);
+        if (smoke != null) Destroy(smoke);
     }
 }

@@ -34,6 +34,7 @@ public class TitleAsteroidField : MonoBehaviour
     private int screenHeight;
     private Vector2 planetOffset;
     public float PlanetSpin { get; set; }
+    public float PlanetFloatSpeed { get; set; } = 0.15f;
     private int draggedAsteroid = -1;
     private Vector2 draggedViewport;
 
@@ -47,11 +48,21 @@ public class TitleAsteroidField : MonoBehaviour
     {
         get
         {
-            float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
-            float scale = Mathf.Min(1f, aspect);
-            return new Vector2(0.23f, 0.5f + (-0.10f + Mathf.Sin(Time.time * 0.15f) * 0.015f) * scale)
-                   + planetOffset;
+            float aspect = (float)Mathf.Max(1, Screen.width) / Mathf.Max(1, Screen.height);
+            return CalculatePlanetCenter(Time.time, aspect, planetOffset, PlanetFloatSpeed);
         }
+    }
+
+    private static Vector2 CalculatePlanetCenter(float time, float aspect, Vector2 offset, float speed)
+    {
+        // Leave room for the atmosphere, including clouds separated while dragging.
+        float margin = 0.27f * Mathf.Min(1f, aspect);
+        Vector2 orbitRadius = new Vector2(aspect, 1f) * 0.5f - Vector2.one * margin;
+        Vector2 center = new Vector2(-Mathf.Cos(time * speed), Mathf.Sin(time * speed));
+        center = Vector2.Scale(center, orbitRadius) + Vector2.Scale(offset, new Vector2(aspect, 1f));
+        center.x = Mathf.Clamp(center.x, -orbitRadius.x, orbitRadius.x);
+        center.y = Mathf.Clamp(center.y, -orbitRadius.y, orbitRadius.y);
+        return new Vector2(0.5f + center.x / aspect, 0.5f + center.y);
     }
 
     public int PickAsteroid(Vector2 viewport)

@@ -7,6 +7,9 @@ using UnityEngine.UI;
 public class Title : MonoBehaviour
 {
     [SerializeField] private Texture2D steelTexture;
+    [Header("Title Planet")]
+    [Tooltip("Floating orbit speed in radians per second. Set to zero to stop floating.")]
+    [SerializeField, Min(0f)] private float planetFloatSpeed = 0.15f;
     [Header("Title Asteroids")]
     [Tooltip("Number of foreground asteroids. Higher counts increase the spawn frequency.")]
     [SerializeField, Range(0, 16)] private int nearAsteroidCount = 4;
@@ -28,19 +31,16 @@ public class Title : MonoBehaviour
     private Material backgroundMaterial;
     private readonly Material[] buttonMaterials = new Material[5];
     private Text titleLabel;
-    private Text titlePreview;
-    private Text fontSelectionLabel;
     private Text titleUiToggleLabel;
-    private readonly List<Text> buttonLabels = new List<Text>();
     private readonly Dictionary<Texture, FilterMode> fontTextureFilters = new Dictionary<Texture, FilterMode>();
-    private static readonly string[] FontNames = { "Press Start 2P", "Silkscreen", "VT323", "DotGothic16", "Jersey 10" };
     private static readonly string[] FontResources = { "PressStart2P-Regular", "Silkscreen-Regular", "VT323-Regular", "DotGothic16-Regular", "Jersey10-Regular" };
     private readonly Font[] titleFonts = new Font[FontResources.Length];
-    private const string TitleFontKey = "Permafrost.TitleFontV4";
-    private const int DefaultTitleFont = 4;
 
     private void Start()
     {
+        Time.timeScale = 1f;
+        PauseMenu.GameIsPaused = false;
+        GameSettings.Apply();
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
 
@@ -54,10 +54,7 @@ public class Title : MonoBehaviour
         Font.textureRebuilt += OnFontTextureRebuilt;
         foreach (Font font in titleFonts)
             SetCrispFontFiltering(font);
-        titleFont = titleFonts[DefaultTitleFont] != null ? titleFonts[DefaultTitleFont] : defaultFont;
-        int selectedFont = Mathf.Clamp(PlayerPrefs.GetInt(TitleFontKey, DefaultTitleFont), 0, titleFonts.Length - 1);
-        if (titleFonts[selectedFont] == null)
-            selectedFont = DefaultTitleFont;
+        titleFont = UIFontSettings.Resolve(UIFontRole.Title, "PERMAFROST");
 
         Shader buttonShader = Resources.Load<Shader>("TitleSteelButton");
         if (buttonShader != null && buttonShader.isSupported)
@@ -67,6 +64,7 @@ public class Title : MonoBehaviour
             for (int i = 0; i < buttonMaterials.Length; i++)
             {
                 buttonMaterials[i] = new Material(buttonShader);
+                buttonMaterials[i].SetFloat("_PlanetFloatSpeed", planetFloatSpeed);
                 buttonMaterials[i].SetFloat("_Finish", i);
                 if (steelTexture != null)
                     buttonMaterials[i].SetTexture("_SteelTex", steelTexture);
@@ -94,6 +92,7 @@ public class Title : MonoBehaviour
 
         GameObject background = CreateBackground(canvasObj.transform);
         TitleAsteroidField asteroidField = canvasObj.AddComponent<TitleAsteroidField>();
+        asteroidField.PlanetFloatSpeed = planetFloatSpeed;
         asteroidField.Configure(nearAsteroidCount, asteroidsPerDistantGroup,
             nearAsteroidRespawnDelay, distantAsteroidRespawnDelay, largeBackgroundAsteroidCount,
             largerBackgroundAsteroidCount);
@@ -103,30 +102,15 @@ public class Title : MonoBehaviour
         titleLabel = CreateText("PERMAFROST", new Vector2(0, 250), new Vector2(1100, 140), 92,
             mainMenuPanel.transform, new Color(0.9f, 0.97f, 1f), titleFont);
         CreateButton("Play", new Vector2(0, 60), mainMenuPanel.transform, PlayGame, 0);
-        CreateButton("Play Runner", new Vector2(0, -10), mainMenuPanel.transform, PlayRunner, 1);
-        CreateButton("Options", new Vector2(0, -80), mainMenuPanel.transform, OpenOptions, 2);
-        CreateButton("Exit", new Vector2(0, -150), mainMenuPanel.transform, ExitGame, 3);
+        CreateButton("Play Runner", new Vector2(0, -40), mainMenuPanel.transform, PlayRunner, 1);
+        CreateButton("Options", new Vector2(0, -140), mainMenuPanel.transform, OpenOptions, 2);
+        CreateButton("Exit", new Vector2(0, -240), mainMenuPanel.transform, ExitGame, 3);
 
-        optionsPanel = CreatePanel("OptionsPanel", canvasObj.transform, new Color(0.01f, 0.03f, 0.07f, 0.84f));
-        CreateText("OPTIONS", new Vector2(0, 150), new Vector2(700, 80), 48,
+        optionsPanel = CreatePanel("OptionsPanel", canvasObj.transform, new Color(0.01f, 0.03f, 0.07f, 0.94f));
+        CreateText("OPTIONS", new Vector2(0, 430), new Vector2(700, 80), 48,
             optionsPanel.transform, Color.white, titleFont);
-        titlePreview = CreateText("PERMAFROST", new Vector2(0, 65), new Vector2(800, 70), 42,
-            optionsPanel.transform, new Color(0.9f, 0.97f, 1f), titleFont);
-        fontSelectionLabel = CreateText("", new Vector2(0, 18), new Vector2(600, 35), 18,
-            optionsPanel.transform, Color.white, defaultFont);
-        for (int i = 0; i < titleFonts.Length; i++)
-        {
-            int index = i;
-            Vector2 position = i < 3
-                ? new Vector2((i - 1) * 340, -45)
-                : new Vector2((i - 3.5f) * 340, -115);
-            GameObject fontButton = CreateButton(FontNames[i], position, optionsPanel.transform,
-                () => SelectTitleFont(index), index);
-            if (titleFonts[i] == null)
-                fontButton.GetComponent<Button>().interactable = false;
-        }
-        CreateButton("Back to Menu", new Vector2(0, -200), optionsPanel.transform, CloseOptions, 0);
-        SelectTitleFont(selectedFont);
+        optionsPanel.AddComponent<GameOptionsUI>().Build(optionsPanel.transform, CreateButton);
+        CreateButton("Back to Menu", new Vector2(0, -440), optionsPanel.transform, CloseOptions, 0);
         optionsPanel.SetActive(false);
 
         GameObject titleUiToggle = CreateButton("×", Vector2.zero, canvasObj.transform, ToggleTitleUi, 0);
@@ -173,19 +157,6 @@ public class Title : MonoBehaviour
         if (!fontTextureFilters.ContainsKey(texture))
             fontTextureFilters.Add(texture, texture.filterMode);
         texture.filterMode = FilterMode.Point;
-    }
-
-    private void SelectTitleFont(int index)
-    {
-        Font selected = titleFonts[index] != null ? titleFonts[index] : defaultFont;
-        titleFont = selected;
-        titleLabel.font = selected;
-        titlePreview.font = selected;
-        foreach (Text label in buttonLabels)
-            label.font = selected;
-        fontSelectionLabel.text = "TITLE FONT: " + FontNames[index].ToUpperInvariant();
-        PlayerPrefs.SetInt(TitleFontKey, index);
-        PlayerPrefs.Save();
     }
 
     private void PlayGame()
@@ -248,6 +219,7 @@ public class Title : MonoBehaviour
         }
 
         backgroundMaterial = new Material(shader);
+        backgroundMaterial.SetFloat("_PlanetFloatSpeed", planetFloatSpeed);
         image.material = backgroundMaterial;
         return background;
     }
@@ -275,7 +247,7 @@ public class Title : MonoBehaviour
         buttonObj.transform.SetParent(parent, false);
 
         RectTransform rect = buttonObj.AddComponent<RectTransform>();
-        rect.sizeDelta = new Vector2(320, 54);
+        rect.sizeDelta = new Vector2(460, 78);
         rect.anchoredPosition = position;
 
         Image image = buttonObj.AddComponent<Image>();
@@ -289,9 +261,8 @@ public class Title : MonoBehaviour
         button.colors = colors;
         button.onClick.AddListener(onClickAction);
 
-        Text label = CreateText(text.ToUpperInvariant(), Vector2.zero, rect.sizeDelta, 19, buttonObj.transform,
+        Text label = CreateText(text.ToUpperInvariant(), Vector2.zero, rect.sizeDelta, 25, buttonObj.transform,
             new Color(0.9f, 0.92f, 0.91f), titleFont);
-        buttonLabels.Add(label);
         Shadow shadow = label.gameObject.AddComponent<Shadow>();
         shadow.effectColor = new Color(0f, 0f, 0f, 0.9f);
         shadow.effectDistance = new Vector2(1, -2);
@@ -317,6 +288,7 @@ public class Title : MonoBehaviour
         label.resizeTextForBestFit = true;
         label.resizeTextMinSize = fontSize / 2;
         label.resizeTextMaxSize = fontSize;
+        UIFontSettings.Bind(label, text == "PERMAFROST" || text == "OPTIONS" ? UIFontRole.Title : UIFontRole.Buttons);
         return label;
     }
 }

@@ -10,6 +10,8 @@ public sealed class FlamingBarrel : MonoBehaviour, IDamageable, IDamager
     private PhysicsMaterial bounceMaterial;
     private Material effectsMaterial;
     private GameObject trail;
+    private GameObject groundFire;
+    private Collider groundSurface;
     private float intensity;
     private float fallSpeed;
     private float fuse;
@@ -52,7 +54,11 @@ public sealed class FlamingBarrel : MonoBehaviour, IDamageable, IDamager
         body.linearVelocity = Vector3.down * fallSpeed;
         body.angularVelocity = Random.onUnitSphere * 5f;
         if (effectsMaterial != null)
+        {
             trail = FallingScrapEffects.CreateTrail(transform, effectsMaterial, 1.2f, intensity, false, 0.7f);
+            FallingScrapEffects.ApplyChemicalStyle(trail);
+            CreateOoze();
+        }
     }
 
     private void FixedUpdate()
@@ -69,6 +75,18 @@ public sealed class FlamingBarrel : MonoBehaviour, IDamageable, IDamager
     {
         AdvanceTime(Time.deltaTime);
         if (trail != null) trail.transform.position = transform.position;
+        if (groundFire != null)
+        {
+            Ray ray = new Ray(transform.position + Vector3.up * 2f, Vector3.down);
+            if (groundSurface != null && groundSurface.Raycast(ray, out RaycastHit hit, 4f))
+                groundFire.transform.SetPositionAndRotation(hit.point + hit.normal * 0.04f,
+                    Quaternion.FromToRotation(Vector3.up, hit.normal));
+            else
+            {
+                FallingScrapEffects.StopTrail(groundFire);
+                groundFire = null;
+            }
+        }
     }
 
     private void AdvanceTime(float deltaTime)
@@ -88,6 +106,26 @@ public sealed class FlamingBarrel : MonoBehaviour, IDamageable, IDamager
     private void OnCollisionEnter(Collision collision)
     {
         HitSurface();
+        if (exploded) return;
+        for (int index = 0; index < collision.contactCount; index++)
+        {
+            ContactPoint contact = collision.GetContact(index);
+            if (contact.normal.y <= 0.25f) continue;
+            StartGroundFire(contact.point, contact.normal, collision.collider);
+            break;
+        }
+    }
+
+    private void StartGroundFire(Vector3 point, Vector3 normal, Collider surface)
+    {
+        if (exploded || effectsMaterial == null) return;
+        groundSurface = surface;
+        if (groundFire != null) return;
+        FallingScrapEffects.StopTrail(trail);
+        trail = null;
+        groundFire = FallingScrapEffects.CreateGroundFire(point, normal, effectsMaterial, intensity);
+        FallingScrapEffects.ApplyChemicalStyle(groundFire);
+        CreateOozePuddle();
     }
 
     private void HitSurface()
@@ -124,14 +162,45 @@ public sealed class FlamingBarrel : MonoBehaviour, IDamageable, IDamager
             if (damageable != null && targets.Add(damageable)) damageable.TakeDamage(2, this);
         }
         if (effectsMaterial != null)
-            FallingScrapEffects.CreateImpact(point, Vector3.up, effectsMaterial, 4.5f, intensity);
+            FallingScrapEffects.ApplyChemicalStyle(
+                FallingScrapEffects.CreateImpact(point, Vector3.up, effectsMaterial, 4.5f, intensity));
         CoreUtils.Destroy(gameObject);
     }
 
+    private void CreateOoze()
+    {
+        Material ooze = Resources.Load<Material>("ChemicalOoze");
+        if (ooze == null || !ooze.shader.isSupported)
+            throw new System.InvalidOperationException("The chemical ooze material is missing or unsupported.");
+        GameObject leak = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        leak.name = "Chemical ooze leak";
+        leak.transform.SetParent(transform, false);
+        leak.transform.localPosition = new Vector3(0f, 0.35f, -0.48f);
+        leak.transform.localScale = new Vector3(0.22f, 0.75f, 0.08f);
+        Collider collider = leak.GetComponent<Collider>();
+        collider.enabled = false;
+        CoreUtils.Destroy(collider);
+        leak.GetComponent<Renderer>().sharedMaterial = ooze;
+    }
+
+    private void CreateOozePuddle()
+    {
+        GameObject puddle = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+        puddle.name = "Chemical ooze puddle";
+        puddle.transform.SetParent(groundFire.transform, false);
+        puddle.transform.localPosition = Vector3.up * 0.015f;
+        puddle.transform.localScale = new Vector3(1.6f, 0.012f, 1.3f);
+        Collider collider = puddle.GetComponent<Collider>();
+        collider.enabled = false;
+        CoreUtils.Destroy(collider);
+        puddle.GetComponent<Renderer>().sharedMaterial = Resources.Load<Material>("ChemicalOoze");
+    }
     private void OnDestroy()
     {
         FallingScrapEffects.StopTrail(trail);
         trail = null;
+        FallingScrapEffects.StopTrail(groundFire);
+        groundFire = null;
         CoreUtils.Destroy(bounceMaterial);
     }
 }

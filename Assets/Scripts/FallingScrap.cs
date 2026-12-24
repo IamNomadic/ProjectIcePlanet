@@ -6,12 +6,12 @@ public class FallingScrap : MonoBehaviour
 {
     public enum ScrapSize
     {
-        Small,
-        Medium,
-        Large,
-        Giant,
-        ShipAssembly,
-        ShipWreck
+        Small = 0,
+        Medium = 1,
+        Large = 2,
+        Giant = 3,
+        ShipAssembly = 4,
+        ShipWreck = 5
     }
 
     private ScrapSize size;
@@ -54,6 +54,8 @@ public class FallingScrap : MonoBehaviour
     private Collider[] cachedParts;
     private readonly HashSet<Collider> ownedParts = new HashSet<Collider>();
     private bool partCacheDirty = true;
+    private readonly List<(Collider part, Vector3 point, Vector3 normal)> damageSites =
+        new List<(Collider, Vector3, Vector3)>();
     private bool IsAssembly => size == ScrapSize.ShipAssembly || size == ScrapSize.ShipWreck;
     private bool IsHeavy => size == ScrapSize.Large || size == ScrapSize.Giant || IsAssembly;
 
@@ -175,6 +177,32 @@ public class FallingScrap : MonoBehaviour
             break;
         }
         RetainConnectedCore(connections, removed);
+        damageSites.Clear();
+        Vector3 scale = transform.lossyScale;
+        for (int region = 0; region < Mathf.Min(2, regions); region++)
+        {
+            int nearest = -1;
+            float distance = float.PositiveInfinity;
+            for (int i = 0; i < modules.Length; i++)
+            {
+                if (removed[i]) continue;
+                bool boundary = false;
+                foreach (int neighbor in connections[i]) boundary |= removed[neighbor];
+                if (!boundary) continue;
+                float candidate = (bounds[i].center - origins[region]).sqrMagnitude;
+                if (candidate >= distance) continue;
+                nearest = i;
+                distance = candidate;
+            }
+            if (nearest < 0) continue;
+            Vector3 origin = transform.TransformPoint(new Vector3(origins[region].x / scale.x,
+                origins[region].y / scale.y, origins[region].z / scale.z));
+            Collider survivor = modules[nearest];
+            Vector3 point = survivor.ClosestPoint(origin);
+            Vector3 normal = (origin - point).normalized;
+            damageSites.Add((survivor, point, normal.sqrMagnitude > 0.5f ? normal : Vector3.up));
+            BurnPart(survivor, point, normal);
+        }
         for (int i = 0; i < modules.Length; i++)
         {
             if (!removed[i]) continue;
@@ -185,6 +213,7 @@ public class FallingScrap : MonoBehaviour
             UnityEngine.Rendering.CoreUtils.Destroy(module);
         }
         partCacheDirty = true;
+        GetComponent<ScrapRenderBatch>()?.Rebuild();
     }
 
     private Collider[] GetStructureParts()
@@ -344,8 +373,7 @@ public class FallingScrap : MonoBehaviour
 
     public void InitializeEffects(Material material, float intensity)
     {
-        effectsMaterial = material;
-        effectsIntensity = Mathf.Clamp(intensity, 0.1f, 3f);
+        InitializeDamageEffects(material, intensity);
         effectsScale = size == ScrapSize.ShipWreck ? 22f : size == ScrapSize.ShipAssembly ? 11f :
             size == ScrapSize.Giant ? 7.5f :
             size == ScrapSize.Large ? 4.4f :
@@ -361,6 +389,26 @@ public class FallingScrap : MonoBehaviour
                 collisionHalfExtents, effectsIntensity)
             : FallingScrapEffects.CreateTrail(transform, material, effectsScale, effectsIntensity,
                 IsHeavy, VerticalExtent(transform.rotation));
+    }
+
+    public void InitializeDamageEffects(Material material, float intensity)
+    {
+        effectsMaterial = material;
+        effectsIntensity = Mathf.Clamp(intensity, 0.1f, 3f);
+        foreach (var site in damageSites)
+            if (site.part != null) BurnPart(site.part, site.point, site.normal);
+    }
+
+    private void BurnPart(Collider part, Vector3 point, Vector3 normal)
+    {
+        Material scorched = Resources.Load<Material>("ScorchedScrap");
+        if (scorched == null || !scorched.shader.isSupported)
+            throw new System.InvalidOperationException("The scorched scrap material is missing or unsupported.");
+        Renderer renderer = part.GetComponent<Renderer>();
+        if (renderer != null) renderer.sharedMaterial = scorched;
+        if (effectsMaterial != null && part.GetComponent<ScrapDamageBurn>() == null)
+            part.gameObject.AddComponent<ScrapDamageBurn>().Initialize(point,
+                normal.sqrMagnitude > 0.5f ? normal : Vector3.up, effectsMaterial, effectsIntensity);
     }
 
     public void SetDespawnHeight(float height)
@@ -746,6 +794,8 @@ public class FallingScrap : MonoBehaviour
             if (hits == 0)
             {
                 partDamage[hitCollider] = 1;
+                BurnPart(hitCollider, point, (point - hitCollider.bounds.center).normalized);
+                GetComponent<ScrapRenderBatch>()?.Rebuild();
                 return;
             }
             partDamage.Remove(hitCollider);
@@ -763,6 +813,8 @@ public class FallingScrap : MonoBehaviour
         }
         if (parts.GetComponentsInChildren<Collider>().Length == 0)
             DestroyPiece();
+        else
+            GetComponent<ScrapRenderBatch>()?.Rebuild();
     }
 
     private void DetachPart(Collider hitCollider, Vector3 point, Collider[] formerStructure)
@@ -771,6 +823,8 @@ public class FallingScrap : MonoBehaviour
         GameObject broken = hitCollider.gameObject;
         hitCollider.enabled = false;
         broken.transform.SetParent(null, true);
+        Renderer renderer = broken.GetComponent<Renderer>();
+        if (renderer != null) renderer.enabled = true;
         partCacheDirty = true;
         Vector3 dimensions = broken.transform.lossyScale;
         if (Mathf.Max(dimensions.x, dimensions.y, dimensions.z) <= 14f &&

@@ -1,108 +1,60 @@
-using System.Collections;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 public class PauseMenu : MonoBehaviour
 {
-
     public static bool GameIsPaused;
-
     public GameObject pauseMenu;
-    public Button pause;
-    public Button unpause;
+    public Button pause, unpause;
     public AudioSource Source;
-    public AudioClip ButtonHover;
-    public AudioClip ButtonPressed;
-    public void closeMenu()
+    public AudioClip ButtonHover, ButtonPressed;
+    private RebindMenuUI runtimeMenu;
+
+    public void UseRuntimeMenu(RebindMenuUI controller)
     {
-        pauseMenu.SetActive(false);
-    }
-    private void Start()
-    {
-        Time.timeScale = 1;
-        
-    }
-    private void OnEnable()
-    {
-        
-        pause.gameObject.SetActive(false);
-        unpause.gameObject.SetActive(true);
-    }
-    private void OnDisable()
-    {
-        
-        pause.gameObject.SetActive(true);
-        unpause.gameObject.SetActive(false);
-    }
-   
-    public void Pause()
-    {
-        if(GameIsPaused)
-        {
-            ResumeGame();
-        }
-        else
-            PauseGame();
+        runtimeMenu = controller;
+        if (pause != null) pause.gameObject.SetActive(false);
+        if (unpause != null) unpause.gameObject.SetActive(false);
+        if (pauseMenu != null && !controller.transform.IsChildOf(pauseMenu.transform)) pauseMenu.SetActive(false);
+        enabled = false;
     }
 
-    public void ResumeGame()
+    private RebindMenuUI Menu()
     {
-        
-        Time.timeScale = 1;
-        GameIsPaused = false;
+        if (runtimeMenu == null) runtimeMenu = Object.FindAnyObjectByType<RebindMenuUI>();
+        return runtimeMenu;
     }
 
-    private void PauseGame()
-    {
-        
-        Time.timeScale = 0;
-        GameIsPaused = true;
-    }
-    public void OnHover()
-    {
-        Source.PlayOneShot(ButtonHover);
-    }
-    public void OnPlayButton()
-    {
-        Source.PlayOneShot(ButtonPressed);
-        ResumeGame();
-    }
+    public void closeMenu() => ResumeGame();
+    public void Pause() { if (Menu() != null) Menu().ToggleMenu(); }
+    public void ResumeGame() { if (Menu() != null) Menu().CloseMenu(); }
+    public void OnHover() => Play(ButtonHover);
+    public void OnPlayButton() { Play(ButtonPressed); ResumeGame(); }
+    public void OnExitButton() { Play(ButtonPressed); if (Menu() != null) Menu().RequestExit(); }
+
     public void OnRestartButton()
     {
-        Source.PlayOneShot(ButtonPressed);
-        StartCoroutine(RestartGame());
-    }
-
-    public void OnExitButton()
-    {
-        SceneManager.LoadScene("Title");
-        Source.PlayOneShot(ButtonPressed);
-		
-
-    }
-    public void OnDeathExit()
-    {
-        Source.PlayOneShot(ButtonPressed);
-        StartCoroutine(ReturnToTitle());
-    }
-    
-    void ExitGame()
-    {
+        Play(ButtonPressed);
+        ResumeGame();
         Time.timeScale = 1;
-        
-        SceneManager.LoadScene(0);
-
-    }
-    IEnumerator RestartGame()
-    {
-        yield return new WaitForSeconds(0f);
+        GameIsPaused = false;
         SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 
-    IEnumerator ReturnToTitle()
+    public void OnDeathExit()
     {
-        yield return new WaitForSeconds(0f);
-        
+        Play(ButtonPressed);
+        ResumeGame();
+        Time.timeScale = 1;
+        GameIsPaused = false;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        SceneManager.LoadScene("Title");
+    }
+
+    private void Play(AudioClip clip)
+    {
+        if (Source != null && clip != null) Source.PlayOneShot(clip);
     }
 }

@@ -35,6 +35,108 @@ public class ScrapPerformanceTests
     }
 
     [Test]
+    [TestCase(FallingScrap.ScrapSize.ShipAssembly)]
+    [TestCase(FallingScrap.ScrapSize.ShipWreck)]
+    public void AssemblyGenerationKeepsCollidersAndReportsCost(FallingScrap.ScrapSize size)
+    {
+        GameObject root = new GameObject("Generation benchmark");
+        objects.Add(root);
+        FallingScrapSpawner generator = root.AddComponent<FallingScrapSpawner>();
+        generator.enabled = false;
+        Material material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        UnityEngine.Random.State state = UnityEngine.Random.state;
+        try
+        {
+            UnityEngine.Random.InitState(173);
+            var timer = new System.Diagnostics.Stopwatch();
+            timer.Start();
+            FallingScrap scrap = generator.CreateDisplayPiece(size, Vector3.zero, material);
+            timer.Stop();
+            int renderers = 0;
+            foreach (MeshRenderer renderer in scrap.GetComponentsInChildren<MeshRenderer>())
+                if (renderer.enabled) renderers++;
+            int colliders = scrap.GetComponentsInChildren<Collider>().Length;
+            TestContext.WriteLine($"{size}: {timer.Elapsed.TotalMilliseconds:F2} ms, " +
+                $"{renderers} enabled renderers, {colliders} colliders");
+            Assert.That(renderers, Is.GreaterThan(0));
+            Assert.That(renderers, Is.LessThan(colliders / 10), "Spatial batches must materially reduce renderer count.");
+            Assert.That(colliders, Is.GreaterThan(100));
+        }
+        finally
+        {
+            UnityEngine.Random.state = state;
+            Object.DestroyImmediate(root);
+            Object.DestroyImmediate(material);
+        }
+    }
+
+    [Test]
+    public void RenderBatchesTrackDamageAndRestoreDetachedMetal()
+    {
+        GameObject root = MakeCube(Vector3.up * 100f, Vector3.one);
+        GameObject structure = new GameObject("Ship assembly");
+        structure.transform.SetParent(root.transform, false);
+        GameObject first = null;
+        for (int i = 0; i < 3; i++)
+        {
+            GameObject part = MakeCube(Vector3.zero, Vector3.one);
+            part.transform.SetParent(structure.transform, false);
+            part.transform.localPosition = Vector3.right * i + Vector3.forward * 0.0137f;
+            if (i == 0) first = part;
+        }
+        FallingScrap scrap = root.AddComponent<FallingScrap>();
+        scrap.Initialize(FallingScrap.ScrapSize.ShipAssembly, Vector3.one, 1f, 1);
+        typeof(FallingScrap).GetField("physicsFragmentChance", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(scrap, 0f);
+        ScrapRenderBatch batch = root.AddComponent<ScrapRenderBatch>();
+        batch.Initialize(structure.transform);
+        foreach (Renderer renderer in structure.GetComponentsInChildren<Renderer>())
+            Assert.That(renderer.enabled, Is.False);
+        MethodInfo damage = typeof(FallingScrap).GetMethod("BreakOff", BindingFlags.Instance | BindingFlags.NonPublic);
+        damage.Invoke(scrap, new object[] { first.GetComponent<Collider>(), first.transform.position });
+        damage.Invoke(scrap, new object[] { first.GetComponent<Collider>(), first.transform.position });
+        Assert.That(first.transform.parent, Is.Null);
+        Assert.That(first.GetComponent<Renderer>().enabled, Is.True);
+        int vertices = 0;
+        float minimumZ = float.PositiveInfinity;
+        foreach (MeshFilter mesh in root.transform.Find("Scrap render batches").GetComponentsInChildren<MeshFilter>())
+        {
+            vertices += mesh.sharedMesh.vertexCount;
+            foreach (Vector3 vertex in mesh.sharedMesh.vertices) minimumZ = Mathf.Min(minimumZ, vertex.z);
+        }
+        Assert.That(vertices, Is.EqualTo(48), "Removed geometry must disappear from combined render meshes.");
+        Assert.That(minimumZ, Is.EqualTo(-0.4863f).Within(0.000001f),
+            "Combining render meshes must preserve local seam precision far from the world origin.");
+    }
+
+    [Test]
+    public void AssemblyEffectsKeepAConstantParticleBudgetAcrossThirtyTwoRooms()
+    {
+        GameObject root = new GameObject("Assembly effects budget");
+        objects.Add(root);
+        var centers = new Vector3[32];
+        for (int i = 0; i < centers.Length; i++) centers[i] = Vector3.right * i * 12f;
+        Material material = new Material(Resources.Load<Shader>("ScrapParticles"));
+        try
+        {
+            GameObject trail = FallingScrapEffects.CreateAssemblyTrail(root.transform, material, centers, Vector3.one * 6f, 1f);
+            objects.Add(trail);
+            int capacity = 0;
+            float rate = 0f;
+            foreach (ParticleSystem system in trail.GetComponentsInChildren<ParticleSystem>())
+            {
+                capacity += system.main.maxParticles;
+                rate += system.emission.rateOverTime.constant;
+                Assert.That(system.main.cullingMode, Is.EqualTo(ParticleSystemCullingMode.Pause));
+            }
+            Assert.That(trail.transform.childCount, Is.EqualTo(32));
+            Assert.That(capacity, Is.LessThanOrEqualTo(700));
+            Assert.That(rate, Is.LessThanOrEqualTo(210f));
+        }
+        finally { Object.DestroyImmediate(material); }
+    }
+
+    [Test]
     public void OverlapBuffersGrowWithoutDroppingHitsAndReuseTheirCapacity()
     {
         for (int i = 0; i < 65; i++) MakeCube(Vector3.zero, Vector3.one);

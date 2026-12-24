@@ -6,6 +6,54 @@ using UnityEngine.TestTools;
 
 public class TitleAsteroidFieldTests
 {
+    [TestCase(0.5625f)]
+    [TestCase(1f)]
+    [TestCase(1.7777778f)]
+    [TestCase(2.3333333f)]
+    public void PlanetOrbitSpansWindowWithoutClippingAtmosphere(float aspect)
+    {
+        MethodInfo calculateCenter = typeof(TitleAsteroidField)
+            .GetMethod("CalculatePlanetCenter", BindingFlags.Static | BindingFlags.NonPublic);
+        float margin = 0.27f * Mathf.Min(1f, aspect);
+        Vector2 minimum = Vector2.one;
+        Vector2 maximum = Vector2.zero;
+        for (int step = 0; step <= 128; step++)
+        {
+            float time = step * Mathf.PI * 2f / 128f;
+            Vector2 center = (Vector2)calculateCenter.Invoke(null, new object[] { time, aspect, Vector2.zero, 1f });
+            Assert.That(center.x, Is.InRange(margin / aspect - 0.00001f, 1f - margin / aspect + 0.00001f));
+            Assert.That(center.y, Is.InRange(margin - 0.00001f, 1f - margin + 0.00001f));
+            float ellipseX = (center.x - 0.5f) / (0.5f - margin / aspect);
+            float ellipseY = (center.y - 0.5f) / (0.5f - margin);
+            Assert.That(ellipseX * ellipseX + ellipseY * ellipseY, Is.EqualTo(1f).Within(0.00001f));
+            minimum = Vector2.Min(minimum, center);
+            maximum = Vector2.Max(maximum, center);
+        }
+        Assert.That(minimum.x, Is.EqualTo(margin / aspect).Within(0.00001f));
+        Assert.That(maximum.x, Is.EqualTo(1f - margin / aspect).Within(0.00001f));
+        Assert.That(minimum.y, Is.EqualTo(margin).Within(0.00001f));
+        Assert.That(maximum.y, Is.EqualTo(1f - margin).Within(0.00001f));
+    }
+
+    [TestCase(0.5625f)]
+    [TestCase(1.7777778f)]
+    public void DraggedPlanetRemainsInsideWindowThroughoutOrbit(float aspect)
+    {
+        MethodInfo calculateCenter = typeof(TitleAsteroidField)
+            .GetMethod("CalculatePlanetCenter", BindingFlags.Static | BindingFlags.NonPublic);
+        float margin = 0.27f * Mathf.Min(1f, aspect);
+        foreach (Vector2 offset in new[] { new Vector2(-1f, -1f), new Vector2(1f, 1f) })
+        {
+            for (int step = 0; step <= 32; step++)
+            {
+                float time = step * Mathf.PI * 2f / 32f;
+                Vector2 center = (Vector2)calculateCenter.Invoke(null, new object[] { time, aspect, offset, 1f });
+                Assert.That(center.x, Is.InRange(margin / aspect - 0.00001f, 1f - margin / aspect + 0.00001f));
+                Assert.That(center.y, Is.InRange(margin - 0.00001f, 1f - margin + 0.00001f));
+            }
+        }
+    }
+
     [Test]
     public void RockMeshesHaveDifferentSilhouettes()
     {

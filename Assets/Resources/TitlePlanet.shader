@@ -2,7 +2,13 @@ Shader "Permafrost/TitlePlanet"
 {
     Properties
     {
+        [PerRendererData] _MainTex ("UI Texture", 2D) = "white" {}
+        _GalaxyIntensity ("Galaxy intensity", Range(0, 3)) = 1.2
+        _AuroraIntensity ("Aurora intensity", Range(0, 3)) = 0.12
+        _AuroraWidth ("Aurora width", Range(0.001, 0.08)) = 0.005
+        _AuroraColorPhase ("Aurora color phase offset", Float) = 0
         _PlanetOffset ("Planet Offset", Vector) = (0, 0, 0, 0)
+        _PlanetFloatSpeed ("Planet Float Speed", Float) = 0.15
         _PlanetSpin ("Planet Spin", Float) = 0
         _EastCloudSpin ("East Cloud Spin", Float) = 0
         _WestCloudSpin ("West Cloud Spin", Float) = 0
@@ -26,6 +32,7 @@ Shader "Permafrost/TitlePlanet"
             #include "TitleStars.cginc"
 
             float4 _PlanetOffset;
+            float _PlanetFloatSpeed;
             float _PlanetSpin;
             float _EastCloudSpin;
             float _WestCloudSpin;
@@ -125,9 +132,11 @@ Shader "Permafrost/TitlePlanet"
                 float scale = min(1.0, _ScreenParams.x / _ScreenParams.y);
                 float aspect = _ScreenParams.x / _ScreenParams.y;
 
-                float2 planetCenter = float2(-0.27 * aspect, -0.10 * scale);
-                planetCenter.y += sin(_Time.y * 0.15) * 0.015 * scale;
+                float margin = 0.27 * scale;
+                float2 orbitRadius = float2(aspect, 1.0) * 0.5 - margin;
+                float2 planetCenter = float2(-cos(_Time.y * _PlanetFloatSpeed), sin(_Time.y * _PlanetFloatSpeed)) * orbitRadius;
                 planetCenter += _PlanetOffset.xy * float2(aspect, 1.0);
+                planetCenter = clamp(planetCenter, -orbitRadius, orbitRadius);
                 float2 planetPos = p - planetCenter;
                 float distanceToCenter = length(planetPos);
                 float2 horizonDirection = planetPos / max(distanceToCenter, 0.00001);

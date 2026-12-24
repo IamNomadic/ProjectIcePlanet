@@ -1,5 +1,12 @@
 Shader "Permafrost/StarSkybox"
 {
+    Properties
+    {
+        _GalaxyIntensity ("Galaxy intensity", Range(0, 3)) = 1.2
+        _AuroraIntensity ("Aurora intensity", Range(0, 3)) = 0.12
+        _AuroraWidth ("Aurora width", Range(0.001, 0.08)) = 0.005
+        _AuroraColorPhase ("Aurora color phase offset", Float) = 0
+    }
     SubShader
     {
         Tags { "Queue"="Background" "RenderType"="Background" "PreviewType"="Skybox" }

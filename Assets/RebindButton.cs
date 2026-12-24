@@ -1,94 +1,79 @@
+using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.UI;
-using TMPro;
 
 public class RebindButton : MonoBehaviour
 {
-    [Header("Target Action")]
-    [Tooltip("The Input Action you want to rebind with this button.")]
     [SerializeField] private InputActionReference actionToRebind;
-
-    [Header("UI References")]
-    [Tooltip("The text element that displays the current key (e.g., 'G' or 'Space').")]
     [SerializeField] private TMP_Text bindingDisplayNameText;
-    [Tooltip("Optional: A text object that says 'Waiting for input...' when clicked.")]
     [SerializeField] private GameObject waitingForInputPrompt;
-
-    private InputActionRebindingExtensions.RebindingOperation rebindingOperation;
+    private InputActionRebindingExtensions.RebindingOperation operation;
+    private bool wasEnabled;
+    private static float suppressPauseUntil;
+    public static bool IsRebinding { get; private set; }
+    public static bool BlocksPauseInput => IsRebinding || Time.unscaledTime < suppressPauseUntil;
 
     private void OnEnable()
     {
-        if (actionToRebind != null)
-        {
-            LoadBindingOverride();
-            UpdateUI();
-        }
+        GameSettings.BindingsChanged += Refresh;
+        Refresh();
     }
 
     private void OnDisable()
     {
-        rebindingOperation?.Dispose();
+        GameSettings.BindingsChanged -= Refresh;
+        operation?.Cancel();
     }
 
-    // Call this method from the Unity UI Button's OnClick() event
+    private void Refresh()
+    {
+        if (actionToRebind == null || bindingDisplayNameText == null) return;
+        GameSettings.LoadBinding(actionToRebind.action);
+        bindingDisplayNameText.text = actionToRebind.action.GetBindingDisplayString(0);
+    }
+
     public void StartRebinding()
     {
-        if (actionToRebind == null) return;
-
-        actionToRebind.action.Disable();
-
+        if (actionToRebind == null || IsRebinding || GameOptionsUI.IsRebinding) return;
+        InputAction action = actionToRebind.action;
+        if (!GameSettings.IsBindable(action.bindings[0])) return;
+        wasEnabled = action.enabled;
+        action.Disable();
+        string previous = action.bindings[0].overridePath;
+        IsRebinding = true;
         if (waitingForInputPrompt != null) waitingForInputPrompt.SetActive(true);
-        bindingDisplayNameText.gameObject.SetActive(false);
-
-        // Start listening for the new keypress
-        rebindingOperation = actionToRebind.action.PerformInteractiveRebinding()
-            // Optional: Exclude mouse positions so looking around doesn't map to a key
-            .WithControlsExcluding("Mouse/position")
-            .WithControlsExcluding("Mouse/delta")
+        if (bindingDisplayNameText != null) bindingDisplayNameText.gameObject.SetActive(false);
+        operation = action.PerformInteractiveRebinding(0)
+            .WithExpectedControlType("Button")
+            .WithControlsHavingToMatchPath("<Keyboard>")
+            .WithControlsHavingToMatchPath("<Mouse>")
+            .WithControlsExcluding("<Mouse>/position")
+            .WithControlsExcluding("<Mouse>/delta")
+            .WithControlsExcluding("<Mouse>/scroll")
+            .WithCancelingThrough("<Keyboard>/escape")
             .OnMatchWaitForAnother(0.1f)
-            .OnComplete(operation => RebindComplete())
-            .Start();
+            .OnCancel(_ => Finish())
+            .OnComplete(_ =>
+            {
+                if (GameSettings.HasConflict(action.actionMap.asset, action, 0, action.bindings[0].effectivePath))
+                {
+                    if (previous == null) action.RemoveBindingOverride(0);
+                    else action.ApplyBindingOverride(0, previous);
+                }
+                else GameSettings.SaveBinding(action);
+                Finish();
+            }).Start();
     }
 
-    private void RebindComplete()
+    private void Finish()
     {
+        operation?.Dispose();
+        operation = null;
+        IsRebinding = false;
+        suppressPauseUntil = Time.unscaledTime + 0.2f;
+        if (wasEnabled) actionToRebind.action.Enable();
         if (waitingForInputPrompt != null) waitingForInputPrompt.SetActive(false);
-        bindingDisplayNameText.gameObject.SetActive(true);
-
-        rebindingOperation.Dispose();
-
-        actionToRebind.action.Enable();
-        UpdateUI();
-        SaveBindingOverride();
-    }
-
-    private void UpdateUI()
-    {
-        if (actionToRebind != null)
-        {
-            // Gets the human-readable name of the bound key (e.g., "Left Shift")
-            bindingDisplayNameText.text = InputControlPath.ToHumanReadableString(
-                actionToRebind.action.bindings[0].effectivePath,
-                InputControlPath.HumanReadableStringOptions.OmitDevice);
-        }
-    }
-
-    private void SaveBindingOverride()
-    {
-        // Saves the new keybinding to PlayerPrefs using the Action's unique ID
-        string overrideJson = actionToRebind.action.SaveBindingOverridesAsJson();
-        PlayerPrefs.SetString(actionToRebind.action.id.ToString(), overrideJson);
-        PlayerPrefs.Save();
-    }
-
-    private void LoadBindingOverride()
-    {
-        // Loads the customized keybinding if it exists
-        string overrideJson = PlayerPrefs.GetString(actionToRebind.action.id.ToString(), string.Empty);
-        if (!string.IsNullOrEmpty(overrideJson))
-        {
-            actionToRebind.action.LoadBindingOverridesFromJson(overrideJson);
-        }
+        if (bindingDisplayNameText != null) bindingDisplayNameText.gameObject.SetActive(true);
+        Refresh();
     }
 }

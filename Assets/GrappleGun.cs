@@ -72,6 +72,8 @@ public class GrapplingGun : MonoBehaviour
 
     private void OnEnable()
     {
+        GameSettings.BindingsChanged += ApplyBindings;
+        ApplyBindings();
         if (grappleAction != null)
         {
             grappleAction.action.Enable();
@@ -87,6 +89,7 @@ public class GrapplingGun : MonoBehaviour
 
     private void OnDisable()
     {
+        GameSettings.BindingsChanged -= ApplyBindings;
         if (grappleAction != null)
         {
             grappleAction.action.performed -= OnGrapplePressed;
@@ -136,8 +139,15 @@ public class GrapplingGun : MonoBehaviour
         DrawRope();
     }
 
+    private void ApplyBindings()
+    {
+        if (grappleAction != null) GameSettings.LoadBinding(grappleAction.action);
+        if (retractAction != null) GameSettings.LoadBinding(retractAction.action);
+    }
+
     private void OnGrapplePressed(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f) return;
         if (!isEquipped) return;
         ShootHook();
     }

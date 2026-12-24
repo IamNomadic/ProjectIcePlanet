@@ -24,7 +24,11 @@ Material:
     serializedVersion: 3
     m_TexEnvs: []
     m_Ints: []
-    m_Floats: []
+    m_Floats:
+    - _GalaxyIntensity: 1.2
+    - _AuroraIntensity: 0.12
+    - _AuroraWidth: 0.005
+    - _AuroraColorPhase: 0
     m_Colors: []
   m_BuildTextureStacks: []
   m_AllowLocking: 1

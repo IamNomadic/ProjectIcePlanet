@@ -302,6 +302,10 @@ public class FallingScrapTests
         FixedUpdateMethod.Invoke(wreck, null);
         Assert.That(wreck.transform.position, Is.EqualTo(settled));
         typeof(FallingScrapSpawner).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(spawner, null);
+        Time.captureDeltaTime = 1f / 60f;
+        float until = Time.time + 10f;
+        while (spawnerObject.GetComponentsInChildren<FallingScrap>().Length < 2 && Time.time < until)
+            yield return null;
         Assert.That(spawnerObject.GetComponentsInChildren<FallingScrap>().Length, Is.EqualTo(2));
     }
 
@@ -363,15 +367,22 @@ public class FallingScrapTests
         Assert.That(onFirst && onSecond, Is.True);
     }
 
-    [TestCase(FallingScrap.ScrapSize.Small, 0.4f, 0.15f, 0.35f, 24f)]
-    [TestCase(FallingScrap.ScrapSize.Medium, 1.4f, 0.6f, 1.2f, 24f)]
-    [TestCase(FallingScrap.ScrapSize.Large, 7f, 7f, 7f, 19f)]
-    [TestCase(FallingScrap.ScrapSize.Giant, 12f, 12f, 12f, 16f)]
-    [TestCase(FallingScrap.ScrapSize.ShipAssembly, 24f, 24f, 24f, 12f)]
-    [TestCase(FallingScrap.ScrapSize.ShipWreck, 48f, 48f, 48f, 8f)]
-    public void SpawnerCreatesScrapFromHigherUp(FallingScrap.ScrapSize size,
-        float width, float height, float length, float expectedSpeed)
+    private static readonly (FallingScrap.ScrapSize size, Vector3 dimensions, float speed)[] SpawnCases = {
+        (FallingScrap.ScrapSize.Small, new Vector3(0.4f, 0.15f, 0.35f), 24f),
+        (FallingScrap.ScrapSize.Medium, new Vector3(1.4f, 0.6f, 1.2f), 24f),
+        (FallingScrap.ScrapSize.Large, Vector3.one * 7f, 19f),
+        (FallingScrap.ScrapSize.Giant, Vector3.one * 12f, 16f),
+        (FallingScrap.ScrapSize.ShipAssembly, Vector3.one * 24f, 12f),
+        (FallingScrap.ScrapSize.ShipWreck, new Vector3(96f, 24f, 24f), 8f)
+    };
+
+    [UnityTest]
+    public IEnumerator SpawnerCreatesScrapFromHigherUp(
+        [ValueSource(nameof(SpawnCases))] (FallingScrap.ScrapSize size, Vector3 dimensions, float speed) spawn)
     {
+        FallingScrap.ScrapSize size = spawn.size;
+        float width = spawn.dimensions.x, height = spawn.dimensions.y, length = spawn.dimensions.z;
+        float expectedSpeed = spawn.speed;
         spawnerObject = new GameObject("Test Scrap Spawner");
         FallingScrapSpawner spawner = spawnerObject.AddComponent<FallingScrapSpawner>();
         spawner.enabled = false;
@@ -394,6 +405,14 @@ public class FallingScrapTests
 
         Assert.That(spawnerObject.transform.childCount, Is.EqualTo(1));
         FallingScrap fragment = spawnerObject.GetComponentInChildren<FallingScrap>();
+        Time.captureDeltaTime = 1f / 60f;
+        float until = Time.time + 10f;
+        while (fragment == null && Time.time < until)
+        {
+            yield return null;
+            fragment = spawnerObject.GetComponentInChildren<FallingScrap>();
+        }
+        Assert.That(fragment, Is.Not.Null);
         fragment.enabled = false;
         Assert.That(fragment.name, Is.EqualTo(size + " Falling Scrap"));
         bool heavy = size == FallingScrap.ScrapSize.Large || size == FallingScrap.ScrapSize.Giant;
@@ -405,7 +424,9 @@ public class FallingScrapTests
             Assert.That(scale.z, Is.EqualTo(length).Or.EqualTo(length * 0.09f).Or.EqualTo(1.08f));
             Assert.That(scale.x == width || scale.z < length, Is.True);
         }
-        else if (size == FallingScrap.ScrapSize.ShipAssembly || size == FallingScrap.ScrapSize.ShipWreck)
+        else if (size == FallingScrap.ScrapSize.ShipWreck)
+            Assert.That(scale, Is.EqualTo(new Vector3(width, height, length)));
+        else if (size == FallingScrap.ScrapSize.ShipAssembly)
         {
             Assert.That(scale.y, Is.EqualTo(height));
             Assert.That(scale.x, Is.EqualTo(width).Or.EqualTo(width * 1.5f).Or.EqualTo(width * 2f));
@@ -413,7 +434,8 @@ public class FallingScrapTests
         }
         else
             Assert.That(scale, Is.EqualTo(new Vector3(width, height, length)));
-        Assert.That(fragment.transform.position.y - playerObject.transform.position.y, Is.EqualTo(150f));
+        Assert.That(fragment.transform.position.y - playerObject.transform.position.y,
+            Is.EqualTo(150f).Within(expectedSpeed * Time.fixedDeltaTime + 0.001f));
         float speed = (float)typeof(FallingScrap).GetField("fallSpeed", BindingFlags.Instance | BindingFlags.NonPublic)
             .GetValue(fragment);
         Assert.That(speed, Is.EqualTo(expectedSpeed));
@@ -639,8 +661,11 @@ public class FallingScrapTests
 
     [TestCase("Block", 12f)]
     [TestCase("LShape", 12f)]
+    [TestCase("Cross", 12f)]
     [TestCase("Cross", 24f)]
     [TestCase("Rectangular", 24f)]
+    [TestCase("LongRectangular", 12f)]
+    [TestCase("LongRectangular", 24f)]
     public void AssemblyDoorwaysHaveContinuousLevelFloors(string shapeName, float roomSize)
     {
         pieceObject = new GameObject("Doorway floor test");
@@ -715,22 +740,77 @@ public class FallingScrapTests
             workshop.Regenerate(i);
         }
         yield return null;
+        yield return null;
         FallingScrap[] replacement = workshop.GetComponentsInChildren<FallingScrap>();
         Assert.That(replacement.Length, Is.EqualTo(original.Length));
         for (int i = 0; i < replacement.Length; i++)
         {
-            Assert.That(original[i] == null, Is.True);
+            Assert.That(original[i] == null, Is.True, $"Display {i} must be destroyed after regeneration.");
             Assert.That(replacement[i].name, Is.EqualTo((FallingScrap.ScrapSize)i + " Display Scrap"));
         }
         int buttons = 0;
         foreach (Collider part in workshop.GetComponentsInChildren<Collider>())
             if (part.name.EndsWith("regenerate button")) buttons++;
         Assert.That(buttons, Is.EqualTo(replacement.Length));
+        FallingScrap assembly = replacement[(int)FallingScrap.ScrapSize.ShipAssembly];
+        int beforeDamage = assembly.transform.Find("Ship assembly").GetComponentsInChildren<Collider>().Length;
+        workshop.DamageAssembly((int)FallingScrap.ScrapSize.ShipAssembly);
+        int afterDamage = assembly.transform.Find("Ship assembly").GetComponentsInChildren<Collider>().Length;
+        Assert.That(afterDamage, Is.LessThanOrEqualTo(Mathf.CeilToInt(beforeDamage * 0.8f) + 1));
+        int scorched = 0;
+        foreach (Renderer renderer in assembly.GetComponentsInChildren<Renderer>())
+            if (renderer.sharedMaterial == Resources.Load<Material>("ScorchedScrap")) scorched++;
+        Assert.That(scorched, Is.GreaterThan(0));
+        int burning = 0;
+        foreach (ParticleSystem system in assembly.GetComponentsInChildren<ParticleSystem>())
+        {
+            burning++;
+            Assert.That(system.main.maxParticles, Is.LessThanOrEqualTo(24));
+        }
+        Assert.That(burning, Is.InRange(3, 6));
         PlayerController scenePlayer = null;
         foreach (GameObject root in scrapTestScene.GetRootGameObjects())
             if (root.TryGetComponent(out PlayerController found)) scenePlayer = found;
         Assert.That(scenePlayer, Is.Not.Null);
         Assert.That(scenePlayer.GetComponent<PlayerWakeUp>(), Is.Null);
+    }
+
+    [UnityTest]
+    public IEnumerator AssemblyConstructionIsBudgetedAcrossFramesWithoutExposingPartialGeometry()
+    {
+        spawnerObject = new GameObject("Incremental assembly test");
+        FallingScrapSpawner spawner = spawnerObject.AddComponent<FallingScrapSpawner>();
+        spawner.enabled = false;
+        effectsMaterial = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        FallingScrap result = null;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        IEnumerator work = (IEnumerator)typeof(FallingScrapSpawner).GetMethod("BuildPieceCore", flags).Invoke(spawner,
+            new object[] { FallingScrap.ScrapSize.ShipWreck, TestPosition, false, effectsMaterial, true,
+                (System.Action<FallingScrap>)(piece => result = piece), true });
+        IEnumerator scheduled = (IEnumerator)typeof(FallingScrapSpawner)
+            .GetMethod("RunBuild", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { work });
+        int frames = 0;
+        double maximumStep = 0d;
+        var timer = new System.Diagnostics.Stopwatch();
+        while (true)
+        {
+            timer.Restart();
+            bool more = scheduled.MoveNext();
+            timer.Stop();
+            maximumStep = System.Math.Max(maximumStep, timer.Elapsed.TotalMilliseconds);
+            if (!more) break;
+            foreach (MeshRenderer renderer in spawnerObject.GetComponentsInChildren<MeshRenderer>(true))
+                Assert.That(renderer.enabled && renderer.gameObject.activeInHierarchy, Is.False,
+                    "Only a completed assembly may become visible.");
+            frames++;
+            yield return scheduled.Current;
+        }
+        TestContext.WriteLine($"Incremental wreck: {frames} frames, largest generation step {maximumStep:F2} ms");
+        Assert.That(frames, Is.GreaterThan(2));
+        Assert.That(result, Is.Not.Null);
+        Assert.That(result.GetComponent<ScrapRenderBatch>(), Is.Not.Null);
+        Assert.That(result.transform.Find("Ship assembly/Entrances").childCount, Is.GreaterThanOrEqualTo(4));
+        Assert.That(result.GetComponentsInChildren<Collider>().Length, Is.GreaterThan(100));
     }
 
     [UnityTest]
@@ -1394,6 +1474,56 @@ public class FallingScrapTests
         Assert.That(pieceObject == null, Is.True);
         Assert.That(obstacle != null, Is.True);
         Assert.That(obstacle.GetComponent<Collider>().enabled, Is.True);
+    }
+
+    [UnityTest]
+    public IEnumerator LandedDudBarrelUsesGroundFlamesAndStopsThemWhenDestroyed()
+    {
+        effectsMaterial = new Material(Resources.Load<Shader>("ScrapParticles"));
+        obstacle = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        obstacle.transform.position = TestPosition + Vector3.down * 0.5f;
+        obstacle.transform.localScale = new Vector3(20f, 1f, 20f);
+        pieceObject = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+        pieceObject.transform.SetPositionAndRotation(TestPosition + new Vector3(4f, 2f, 0f), Quaternion.identity);
+        pieceObject.transform.localScale = new Vector3(0.9f, 0.7f, 0.9f);
+        FlamingBarrel barrel = pieceObject.AddComponent<FlamingBarrel>();
+        barrel.Initialize(false, 30f, 2f, effectsMaterial, 1f, TestPosition.y - 100f, false);
+        FieldInfo ground = typeof(FlamingBarrel).GetField("groundFire", BindingFlags.Instance | BindingFlags.NonPublic);
+        explosion = (GameObject)typeof(FlamingBarrel).GetField("trail", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(barrel);
+        Physics.SyncTransforms();
+        Time.captureDeltaTime = 1f / 60f;
+        float until = Time.time + 3f;
+        while (Time.time < until && ground.GetValue(barrel) == null)
+            yield return null;
+        trail = (GameObject)ground.GetValue(barrel);
+        Assert.That(trail, Is.Not.Null,
+            $"A landed burning barrel must switch to ground fire. Position: {pieceObject.transform.position}, " +
+            $"velocity: {pieceObject.GetComponent<Rigidbody>().linearVelocity}, " +
+            $"armed: {typeof(FlamingBarrel).GetField("armed", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(barrel)}.");
+        Assert.That(typeof(FlamingBarrel).GetField("trail", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(barrel), Is.Null);
+        ParticleSystem flames = trail.transform.Find("Ground flames").GetComponent<ParticleSystem>();
+        Assert.That(flames.GetComponent<ParticleSystemRenderer>().sharedMaterial, Is.SameAs(Resources.Load<Material>("ChemicalFire")));
+        Assert.That(pieceObject.transform.Find("Chemical ooze leak"), Is.Not.Null);
+        Assert.That(trail.transform.Find("Chemical ooze puddle"), Is.Not.Null);
+        Assert.That(trail.transform.Find("Chemical ooze puddle").GetComponent<Renderer>().sharedMaterial,
+            Is.SameAs(Resources.Load<Material>("ChemicalOoze")));
+        Assert.That(trail.transform.Find("Ground smoke").GetComponent<ParticleSystemRenderer>().sharedMaterial, Is.SameAs(effectsMaterial));
+        flames.Simulate(0.4f, false, false);
+        Assert.That(flames.particleCount, Is.GreaterThan(0));
+        Assert.That(flames.noise.enabled, Is.True);
+        Rigidbody body = pieceObject.GetComponent<Rigidbody>();
+        body.isKinematic = true;
+        pieceObject.transform.position += Vector3.right * 2f;
+        typeof(FlamingBarrel).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(barrel, null);
+        Assert.That(trail.transform.position.x, Is.EqualTo(pieceObject.transform.position.x).Within(0.05f));
+        Assert.That(trail.transform.position.y, Is.EqualTo(TestPosition.y + 0.04f).Within(0.05f));
+        ParticleSystem[] systems = trail.GetComponentsInChildren<ParticleSystem>();
+        Object.Destroy(pieceObject);
+        yield return null;
+        foreach (ParticleSystem system in systems) Assert.That(system.isEmitting, Is.False);
+        until = Time.time + 2.6f;
+        while (Time.time < until) yield return null;
+        Assert.That(trail == null, Is.True);
     }
 
     [UnityTest]

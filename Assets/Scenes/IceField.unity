@@ -5127,7 +5127,7 @@ MonoBehaviour:
   largeChance: 0.085
   mediumChance: 0.21875
   mediumDamage: 1
-  barrelChance: 0.146
+  barrelChance: 0.352
   barrelImpactExplosionChance: 0.5
   barrelFuse: 3
   normalFallSpeed: 100
@@ -5145,7 +5145,7 @@ MonoBehaviour:
   uprightAssemblyChance: 0.8
   enableEffects: 1
   effectsIntensity: 1
-  effectsMaterial: {fileID: 0}
+  effectsMaterial: {fileID: 2100000, guid: eb8ef3e9036645658bd510bf18fd0c46, type: 2}
 --- !u!1 &2013662307
 GameObject:
   m_ObjectHideFlags: 0

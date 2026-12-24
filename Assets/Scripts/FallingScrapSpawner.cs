@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using Unity.Profiling;
 
 public class FallingScrapSpawner : MonoBehaviour
 {
@@ -9,20 +10,25 @@ public class FallingScrapSpawner : MonoBehaviour
     private const float ModuleSize = 6f;
     private const float ModuleBeamWidth = 12f * BeamRatio;
     private const float InitialDebrisReferenceArea = 160000f;
+    private static readonly ProfilerMarker GenerationMarker = new ProfilerMarker("Scrap.Generate");
+    private static readonly ProfilerMarker JunctionMarker = new ProfilerMarker("Scrap.FrameJunctions");
+    private static readonly List<Vector3> PartVertices = new List<Vector3>(128);
+    private static readonly List<int> PartTriangles = new List<int>(192);
     private enum HeavyFragmentShape
     {
-        Corridor,
-        DamagedCorridor,
-        Wall,
-        Pillar
+        Corridor = 0,
+        DamagedCorridor = 1,
+        Wall = 2,
+        Pillar = 3
     }
 
     private enum ShipAssemblyShape
     {
-        Block,
-        LShape,
-        Cross,
-        Rectangular
+        Block = 0,
+        LShape = 1,
+        Cross = 2,
+        Rectangular = 3,
+        LongRectangular = 4
     }
 
     private struct AssemblyBevel
@@ -31,6 +37,13 @@ public class FallingScrapSpawner : MonoBehaviour
         public int AxisA, AxisB, Along;
         public int DirectionA, DirectionB;
         public bool Concave;
+    }
+
+    private enum AssemblyPartition
+    {
+        Door = 0,
+        Open = 1,
+        Wall = 2
     }
 
     [Header("Spawning")] [SerializeField] private PlayerStats player;
@@ -67,7 +80,7 @@ public class FallingScrapSpawner : MonoBehaviour
     [Tooltip("Fall speed in units per second for ship assemblies, capped by the other fall speeds.")]
     [SerializeField, Min(0.1f)] private float assemblyFallSpeed = 12f;
 
-    [Tooltip("Fall speed for the largest ship wrecks, capped by the assembly fall speed.")]
+    [Tooltip("Fall speed for elongated ship wrecks built from standard assembly rooms, capped by the assembly fall speed.")]
     [SerializeField, Min(0.1f)] private float wreckFallSpeed = 8f;
 
     [Header("Initial Buried Debris")]
@@ -81,7 +94,7 @@ public class FallingScrapSpawner : MonoBehaviour
     [Header("Appearance")]
     [SerializeField] private Material scrapMaterial;
 
-    [Tooltip("Chance for a ship assembly to contain a framed ramp tile and a flat landing.")]
+    [Tooltip("Chance for assemblies and wrecks to contain a walkable ramp connecting their two decks.")]
     [SerializeField, Range(0f, 1f)] private float rampTileChance = 0.5f;
 
     [Tooltip("Base fraction of modules ripped out across several sides. Assemblies increase this by 35%, wrecks by 70%; disconnected remnants are removed too.")]
@@ -93,13 +106,14 @@ public class FallingScrapSpawner : MonoBehaviour
 
     [SerializeField, Range(0.1f, 3f)] private float effectsIntensity = 1f;
 
-    [Tooltip("Optional particle material. Leave empty to use the included soft particle shader.")] [SerializeField]
+    [Tooltip("Optional effect material override. Leave empty for animated fire and soft smoke materials.")] [SerializeField]
     private Material effectsMaterial;
 
     private Material generatedMaterial;
     private Material generatedEffectsMaterial;
     private float nextSpawnTime;
     private PlayerWakeUp wakeUp;
+    private bool generatingPiece;
 
     private void Start()
     {
@@ -140,6 +154,13 @@ public class FallingScrapSpawner : MonoBehaviour
             }
 
             generatedEffectsMaterial = new Material(shader);
+            Material fire = Resources.Load<Material>("ScrapFire");
+            if (fire == null || !fire.shader.isSupported)
+            {
+                Debug.LogError("The falling scrap fire material is missing or unsupported.", this);
+                enabled = false;
+                return;
+            }
         }
 
         wakeUp = player.GetComponentInChildren<PlayerWakeUp>();
@@ -149,7 +170,7 @@ public class FallingScrapSpawner : MonoBehaviour
 
     private void Update()
     {
-        if (player == null || player.dead || (wakeUp != null && wakeUp.IsWakingUp) || Time.time < nextSpawnTime)
+        if (generatingPiece || player == null || player.dead || (wakeUp != null && wakeUp.IsWakingUp) || Time.time < nextSpawnTime)
             return;
 
         nextSpawnTime = Time.time + Mathf.Max(0.1f, spawnInterval);
@@ -183,7 +204,7 @@ public class FallingScrapSpawner : MonoBehaviour
             CreateBarrel(position);
             return;
         }
-        CreatePiece(size, position, true);
+        StartCoroutine(SpawnFallingPiece(size, position));
     }
 
     private FlamingBarrel CreateBarrel(Vector3 position)
@@ -224,10 +245,58 @@ public class FallingScrapSpawner : MonoBehaviour
     private FallingScrap CreatePieceCore(FallingScrap.ScrapSize size, Vector3 position, bool falling,
         Material material, bool display)
     {
+        using var sample = GenerationMarker.Auto();
+        FallingScrap result = null;
+        IEnumerator work = BuildPieceCore(size, position, falling, material, display, piece => result = piece, false);
+        while (work.MoveNext()) { }
+        return result;
+    }
+
+    private IEnumerator SpawnFallingPiece(FallingScrap.ScrapSize size, Vector3 position)
+    {
+        generatingPiece = true;
+        try
+        {
+            IEnumerator work = BuildPieceCore(size, position, true,
+                scrapMaterial != null ? scrapMaterial : generatedMaterial, false, _ => { }, true);
+            yield return RunBuild(work);
+        }
+        finally { generatingPiece = false; }
+    }
+
+    private static bool AdvanceBuild(IEnumerator work)
+    {
+        using var sample = GenerationMarker.Auto();
+        return work.MoveNext();
+    }
+
+    private static IEnumerator RunBuild(IEnumerator work)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (Time.timeScale <= 0f)
+            {
+                yield return null;
+                timer.Restart();
+                continue;
+            }
+            if (!AdvanceBuild(work)) yield break;
+            if (timer.Elapsed.TotalMilliseconds >= 4d)
+            {
+                yield return null;
+                timer.Restart();
+            }
+        }
+    }
+
+    private IEnumerator BuildPieceCore(FallingScrap.ScrapSize size, Vector3 position, bool falling,
+        Material material, bool display, System.Action<FallingScrap> completed, bool incremental)
+    {
         bool wreck = size == FallingScrap.ScrapSize.ShipWreck;
         bool assembly = wreck || size == FallingScrap.ScrapSize.ShipAssembly;
-        float cellSize = wreck ? 24f : 12f;
-        ShipAssemblyShape assemblyShape = assembly
+        float cellSize = 12f;
+        ShipAssemblyShape assemblyShape = wreck ? ShipAssemblyShape.LongRectangular : assembly
             ? (ShipAssemblyShape)Random.Range(0, 4) : ShipAssemblyShape.Block;
         bool heavy = size == FallingScrap.ScrapSize.Large || size == FallingScrap.ScrapSize.Giant;
         HeavyFragmentShape shape = heavy ? (HeavyFragmentShape)Random.Range(0, 4) : HeavyFragmentShape.Corridor;
@@ -253,17 +322,30 @@ public class FallingScrapSpawner : MonoBehaviour
         if (display) rotation = Quaternion.identity;
         piece.transform.SetPositionAndRotation(position, rotation);
         piece.transform.localScale = dimensions;
+        if (incremental && assembly) piece.SetActive(false);
         piece.GetComponent<Collider>().isTrigger = true;
         piece.GetComponent<Renderer>().sharedMaterial = material;
         if (assembly)
         {
             piece.GetComponent<Renderer>().enabled = false;
-            CreateShipAssembly(piece.transform, material, assemblyShape);
-            CreateAssemblyBevels(piece.transform, material, assemblyShape);
+            var partitions = CreateAssemblyPartitions(assemblyShape);
+            IEnumerator rooms = BuildShipAssembly(piece.transform, material, assemblyShape, partitions);
+            while (rooms.MoveNext())
+                if (incremental) yield return null;
+            IEnumerator exterior = BuildAssemblyBevels(piece.transform, material, assemblyShape);
+            while (exterior.MoveNext())
+                if (incremental) yield return null;
+            IEnumerator trim = BuildAssemblyInteriorBevels(piece.transform, material, assemblyShape, partitions);
+            while (trim.MoveNext())
+                if (incremental) yield return null;
+            IEnumerator entrances = BuildAssemblyEntrances(piece.transform, material, assemblyShape);
+            while (entrances.MoveNext())
+                if (incremental) yield return null;
             if (Random.value < rampTileChance)
                 CreateAssemblyRamp(piece.transform, material, assemblyShape);
             if (Random.value < 0.5f)
                 CreateInteriorSlopedRoof(piece.transform, material, assemblyShape);
+            if (incremental) yield return null;
         }
         else if (heavy && (shape == HeavyFragmentShape.Corridor || shape == HeavyFragmentShape.DamagedCorridor))
         {
@@ -286,7 +368,19 @@ public class FallingScrapSpawner : MonoBehaviour
         }
         else
             ScrapMetalMesh.Apply(piece.transform);
+        if (!display && player == null)
+        {
+            UnityEngine.Rendering.CoreUtils.Destroy(piece);
+            completed(null);
+            yield break;
+        }
+        if (incremental && assembly)
+        {
+            foreach (MeshRenderer renderer in piece.GetComponentsInChildren<MeshRenderer>(true)) renderer.enabled = false;
+            piece.SetActive(true);
+        }
         FallingScrap fragment = piece.AddComponent<FallingScrap>();
+        fragment.enabled = false;
         bool walkableAssembly = assembly && Vector3.Angle(rotation * Vector3.up, Vector3.up) <= 12.01f;
         fragment.Initialize(size, dimensions, speed, mediumDamage,
             walkableAssembly ? Vector3.up * Random.Range(-2f, 2f) :
@@ -297,6 +391,7 @@ public class FallingScrapSpawner : MonoBehaviour
             if (!display)
                 fragment.ApplyInitialDamage(Mathf.Min(0.75f, initialAssemblyDamage * (wreck ? 1.7f : 1.35f)));
         }
+        if (incremental && assembly) yield return null;
         if (display)
         {
             fragment.PlaceEmbedded(position, 1f);
@@ -307,7 +402,13 @@ public class FallingScrapSpawner : MonoBehaviour
         if (falling && enableEffects)
             fragment.InitializeEffects(effectsMaterial != null ? effectsMaterial : generatedEffectsMaterial,
                 effectsIntensity);
-        return fragment;
+        else if (!display && assembly && enableEffects)
+            fragment.InitializeDamageEffects(effectsMaterial != null ? effectsMaterial : generatedEffectsMaterial,
+                effectsIntensity);
+        if (assembly)
+            piece.AddComponent<ScrapRenderBatch>().Initialize(piece.transform.Find("Ship assembly"));
+        fragment.enabled = falling || display;
+        completed(fragment);
     }
 
     private IEnumerator SpawnInitialDebris()
@@ -387,7 +488,11 @@ public class FallingScrapSpawner : MonoBehaviour
                         break;
                     }
                 if (crowded) continue;
-                FallingScrap fragment = CreatePiece(size, point, false);
+                FallingScrap fragment = null;
+                IEnumerator build = BuildPieceCore(size, point, false,
+                    scrapMaterial != null ? scrapMaterial : generatedMaterial, false, piece => fragment = piece, true);
+                yield return RunBuild(build);
+                if (fragment == null) yield break;
                 if (!fragment.PlaceEmbedded(point, exposedRatio, terrain))
                 {
                     Destroy(fragment.gameObject);
@@ -401,7 +506,7 @@ public class FallingScrapSpawner : MonoBehaviour
                 fragment.transform.SetParent(debrisRoot.transform, true);
                 footprints.Add((flatPoint, radius));
                 placed++;
-                if (placed % 2 == 0) yield return null;
+                yield return null;
             }
             if (placed < target)
                 Debug.LogWarning($"Placed {placed} of {target} initial scrap pieces on {terrain.name}; insufficient clear ground.", this);
@@ -439,6 +544,7 @@ public class FallingScrapSpawner : MonoBehaviour
 
     private static Vector3Int AssemblyGridSize(ShipAssemblyShape shape)
     {
+        if (shape == ShipAssemblyShape.LongRectangular) return new Vector3Int(8, 2, 2);
         if (shape == ShipAssemblyShape.Rectangular) return new Vector3Int(4, 2, 2);
         return shape == ShipAssemblyShape.Block ? new Vector3Int(2, 2, 2) : new Vector3Int(3, 2, 3);
     }
@@ -458,13 +564,86 @@ public class FallingScrapSpawner : MonoBehaviour
             cell.x >= size.x || cell.y >= size.y || cell.z >= size.z)
             return false;
         return shape == ShipAssemblyShape.Block || shape == ShipAssemblyShape.Rectangular ||
+               shape == ShipAssemblyShape.LongRectangular ||
                (shape == ShipAssemblyShape.LShape ? cell.x == 0 || cell.z == 0 : cell.x == 1 || cell.z == 1);
     }
 
     private static float AssemblyBevelWidth(Vector3 cellSize) =>
         Mathf.Min(cellSize.x, cellSize.y, cellSize.z) * 0.25f;
 
-    private static void CreateShipAssembly(Transform parent, Material material, ShipAssemblyShape shape)
+    private static Dictionary<(Vector3Int cell, int axis), AssemblyPartition> CreateAssemblyPartitions(ShipAssemblyShape shape)
+    {
+        Vector3Int grid = AssemblyGridSize(shape);
+        var roots = new Dictionary<Vector3Int, Vector3Int>();
+        var faces = new List<(Vector3Int cell, int axis)>();
+        for (int x = 0; x < grid.x; x++)
+        for (int y = 0; y < grid.y; y++)
+        for (int z = 0; z < grid.z; z++)
+        {
+            Vector3Int cell = new Vector3Int(x, y, z);
+            if (!AssemblyHasCell(shape, cell)) continue;
+            roots.Add(cell, cell);
+            foreach (int axis in new[] { 0, 2 })
+            {
+                Vector3Int neighbor = cell;
+                neighbor[axis]++;
+                if (AssemblyHasCell(shape, neighbor)) faces.Add((cell, axis));
+            }
+        }
+        for (int i = faces.Count - 1; i > 0; i--)
+        {
+            int selected = Random.Range(0, i + 1);
+            var face = faces[i];
+            faces[i] = faces[selected];
+            faces[selected] = face;
+        }
+        var partitions = new Dictionary<(Vector3Int cell, int axis), AssemblyPartition>();
+        int[] passages = new int[grid.y];
+        bool[] hasWall = new bool[grid.y];
+        foreach (var face in faces)
+        {
+            Vector3Int neighbor = face.cell;
+            neighbor[face.axis]++;
+            Vector3Int first = Find(face.cell), second = Find(neighbor);
+            AssemblyPartition partition;
+            if (first != second)
+            {
+                // A spanning tree keeps every room accessible before other faces become walls.
+                roots[first] = second;
+                int passage = passages[face.cell.y]++;
+                partition = passage == 0 ? AssemblyPartition.Door :
+                    passage == 1 || Random.value < 0.45f ? AssemblyPartition.Open : AssemblyPartition.Door;
+            }
+            else
+            {
+                float roll = Random.value;
+                partition = !hasWall[face.cell.y] || roll < 0.4f ? AssemblyPartition.Wall :
+                    roll < 0.7f ? AssemblyPartition.Open : AssemblyPartition.Door;
+                hasWall[face.cell.y] |= partition == AssemblyPartition.Wall;
+            }
+            partitions.Add(face, partition);
+        }
+        return partitions;
+
+        Vector3Int Find(Vector3Int cell)
+        {
+            Vector3Int root = roots[cell];
+            if (root != cell) roots[cell] = root = Find(root);
+            return root;
+        }
+    }
+
+    private static Dictionary<(Vector3Int cell, int axis), AssemblyPartition> CreateShipAssembly(
+        Transform parent, Material material, ShipAssemblyShape shape)
+    {
+        var partitions = CreateAssemblyPartitions(shape);
+        IEnumerator work = BuildShipAssembly(parent, material, shape, partitions);
+        while (work.MoveNext()) { }
+        return partitions;
+    }
+
+    private static IEnumerator BuildShipAssembly(Transform parent, Material material, ShipAssemblyShape shape,
+        Dictionary<(Vector3Int cell, int axis), AssemblyPartition> partitions)
     {
         GameObject structure = new GameObject("Ship assembly");
         structure.transform.SetParent(parent, false);
@@ -496,9 +675,16 @@ public class FallingScrapSpawner : MonoBehaviour
                                 divisions, edges, material, "Deck", false, shape);
                         else
                         {
-                            CreateAssemblyFaceFrames(structure.transform, cell, axis, direction, moduleGrid,
-                                moduleScale, divisions, edges, material);
-                            CreateAssemblyBulkhead(structure.transform, cell, axis, cellScale, material);
+                            AssemblyPartition partition = partitions[(cell, axis)];
+                            if (partition == AssemblyPartition.Wall)
+                                CreateModularFace(structure.transform, cell, axis, direction, moduleGrid, moduleScale,
+                                    divisions, edges, material, "Bulkhead", false, shape);
+                            else if (partition == AssemblyPartition.Door)
+                            {
+                                CreateAssemblyFaceFrames(structure.transform, cell, axis, direction, moduleGrid,
+                                    moduleScale, divisions, edges, material);
+                                CreateAssemblyBulkhead(structure.transform, cell, axis, cellScale, material);
+                            }
                         }
                     }
                     continue;
@@ -507,8 +693,9 @@ public class FallingScrapSpawner : MonoBehaviour
                 CreateModularFace(structure.transform, cell, axis, direction, moduleGrid, moduleScale,
                     divisions, edges, material, "Panel", true, shape);
             }
+            yield return null;
         }
-        CreateFrameJunctions(structure.transform, material);
+        CreateFrameJunctions(structure.transform, material, true);
     }
 
     private static void CreateModularFace(Transform parent, Vector3Int room, int axis, int direction,
@@ -535,16 +722,9 @@ public class FallingScrapSpawner : MonoBehaviour
             {
                 if (i == axis) continue;
                 int tile = i == a ? x : y;
+                // Shared floor edges also have frames; panels stop at their inner faces.
                 float low = tile == 0 ? ModuleBeamWidth / moduleSize[i] * 0.5f : 0f;
                 float high = tile == divisions - 1 ? ModuleBeamWidth / moduleSize[i] * 0.5f : 0f;
-                if (axis == 1 && (name == "Deck" || direction < 0))
-                {
-                    Vector3Int neighbor = room;
-                    neighbor[i]--;
-                    if (AssemblyHasCell(shape, neighbor)) low = 0f;
-                    neighbor[i] += 2;
-                    if (AssemblyHasCell(shape, neighbor)) high = 0f;
-                }
                 position[i] += (low - high) * 0.5f;
                 size[i] -= low + high;
             }
@@ -575,13 +755,9 @@ public class FallingScrapSpawner : MonoBehaviour
         }
     }
 
-    private static void CreateAssemblyBevels(Transform parent, Material material, ShipAssemblyShape shape)
+    private static List<AssemblyBevel> AssemblyBevels(ShipAssemblyShape shape, Vector3Int grid, Vector3 scale,
+        Vector3 cellSize)
     {
-        Transform structure = parent.Find("Ship assembly");
-        Vector3Int grid = AssemblyGridSize(shape);
-        Vector3 scale = structure.lossyScale;
-        Vector3 cellSize = new Vector3(scale.x / grid.x, scale.y / grid.y, scale.z / grid.z);
-        float width = AssemblyBevelWidth(cellSize);
         var bevels = new List<AssemblyBevel>();
         for (int x = 0; x < grid.x; x++)
         for (int y = 0; y < grid.y; y++)
@@ -614,7 +790,25 @@ public class FallingScrapSpawner : MonoBehaviour
             }
         }
 
-        TrimAssemblyBevelEdges(structure, scale, cellSize, width, bevels);
+        return bevels;
+    }
+
+    private static void CreateAssemblyBevels(Transform parent, Material material, ShipAssemblyShape shape)
+    {
+        IEnumerator work = BuildAssemblyBevels(parent, material, shape);
+        while (work.MoveNext()) { }
+    }
+
+    private static IEnumerator BuildAssemblyBevels(Transform parent, Material material, ShipAssemblyShape shape)
+    {
+        Transform structure = parent.Find("Ship assembly");
+        Vector3Int grid = AssemblyGridSize(shape);
+        Vector3 scale = structure.lossyScale;
+        Vector3 cellSize = new Vector3(scale.x / grid.x, scale.y / grid.y, scale.z / grid.z);
+        float width = AssemblyBevelWidth(cellSize);
+        var bevels = AssemblyBevels(shape, grid, scale, cellSize);
+        IEnumerator trim = TrimAssemblyBevelEdges(structure, scale, cellSize, width, bevels);
+        while (trim.MoveNext()) yield return trim.Current;
         GameObject container = new GameObject("Exterior bevels");
         container.transform.SetParent(structure, false);
         container.transform.localScale = new Vector3(1f / scale.x, 1f / scale.y, 1f / scale.z);
@@ -631,6 +825,7 @@ public class FallingScrapSpawner : MonoBehaviour
                 Quaternion.LookRotation(offsetB - offsetA, normal),
                 new Vector3(cellSize[bevel.Along], ModuleBeamWidth, width * Mathf.Sqrt(2f)),
                 ModuleBeamWidth, material);
+            yield return null;
         }
         foreach (Transform tile in container.transform)
         {
@@ -638,6 +833,7 @@ public class FallingScrapSpawner : MonoBehaviour
             foreach (Transform part in tile) parts.Add(part);
             foreach (Transform part in parts)
                 ClipAssemblyCorners(part, structure, scale, cellSize, width, bevels, bevels[tile.GetSiblingIndex()]);
+            yield return null;
         }
         GameObject caps = new GameObject("Corner caps");
         caps.transform.SetParent(structure, false);
@@ -688,11 +884,13 @@ public class FallingScrapSpawner : MonoBehaviour
         return atA && atB;
     }
 
-    private static void TrimAssemblyBevelEdges(Transform structure, Vector3 scale, Vector3 cellSize,
+    private static IEnumerator TrimAssemblyBevelEdges(Transform structure, Vector3 scale, Vector3 cellSize,
         float width, List<AssemblyBevel> bevels)
     {
+        int processed = 0;
         for (int i = structure.childCount - 1; i >= 0; i--)
         {
+            if (++processed % 64 == 0) yield return null;
             Transform part = structure.GetChild(i);
             if (part.name != "Panel" && part.name != "Deck" && part.name != "Frame" &&
                 part.name != "Junction" && part.name != "Bulkhead" && part.name != "Door frame") continue;
@@ -705,6 +903,8 @@ public class FallingScrapSpawner : MonoBehaviour
             bool remove = false, changed = false;
             foreach (AssemblyBevel bevel in bevels)
             {
+                // Re-entrant wall chamfers must retain the deck beams joining occupied rooms.
+                if (bevel.Concave && !panel && axis != bevel.Along) continue;
                 if (Mathf.Abs(center[bevel.Along] - bevel.Corner[bevel.Along]) >=
                     cellSize[bevel.Along] * 0.5f - 0.001f) continue;
                 float tolerance = ModuleBeamWidth * 0.51f + 0.01f;
@@ -752,14 +952,19 @@ public class FallingScrapSpawner : MonoBehaviour
     }
 
     private static void ClipAssemblyCorners(Transform part, Transform structure, Vector3 scale,
-        Vector3 cellSize, float width, List<AssemblyBevel> bevels, AssemblyBevel? tileBevel = null)
+        Vector3 cellSize, float width, List<AssemblyBevel> bevels, AssemblyBevel? tileBevel = null,
+        List<Plane> boundaries = null, float hullInset = 0f)
     {
-        Vector3 center = Vector3.Scale(structure.InverseTransformPoint(part.position), scale);
+        Vector3 center = Vector3.Scale(AssemblyLocalMatrix(part, structure).MultiplyPoint3x4(Vector3.zero), scale);
         Quaternion rotation = Quaternion.Inverse(structure.rotation) * part.rotation;
         Vector3 size = part.lossyScale;
         Vector3 extents = (Abs(rotation * Vector3.right) * size.x +
             Abs(rotation * Vector3.up) * size.y + Abs(rotation * Vector3.forward) * size.z) * 0.5f;
         var planes = new List<Plane>();
+        if (boundaries != null)
+            foreach (Plane boundary in boundaries)
+                planes.Add(new Plane(Quaternion.Inverse(rotation) * boundary.normal,
+                    boundary.distance + Vector3.Dot(boundary.normal, center)));
         if (tileBevel.HasValue)
         {
             AssemblyBevel bevel = tileBevel.Value;
@@ -805,7 +1010,7 @@ public class FallingScrapSpawner : MonoBehaviour
             // A bevel's own thickness remains intact; adjacent bevels miter its ends.
             if (Mathf.Abs(Vector3.Dot(rotation * Vector3.up, normal.normalized)) > 0.999f) continue;
             planes.Add(new Plane(Quaternion.Inverse(rotation) * normal.normalized,
-                (Vector3.Dot(normal, center - bevel.Corner) + width) / normal.magnitude));
+                (Vector3.Dot(normal, center - bevel.Corner) + width) / normal.magnitude + hullInset));
         }
         if (planes.Count > 0) ScrapMetalMesh.Clip(part, planes);
 
@@ -818,30 +1023,623 @@ public class FallingScrapSpawner : MonoBehaviour
         Vector3 cellScale = new Vector3(1f / grid.x, 1f / grid.y, 1f / grid.z);
         Vector3Int cell = shape == ShipAssemblyShape.Cross ? new Vector3Int(0, 0, 1) : Vector3Int.zero;
         Transform structure = parent.Find("Ship assembly");
+        Vector3 scale = structure.lossyScale;
+        Vector3 cellSize = Vector3.Scale(scale, cellScale);
+        float beam = ModuleBeamWidth;
+        float width = cellSize.z * 0.28f;
+        float run = cellSize.x * 1.4f;
+        float landingLength = Mathf.Max(cellSize.x * 0.14f, beam * 2f + 0.1f);
+        float startX = -scale.x * 0.5f + cellSize.x * 0.3f;
+        float z = ((float)cell.z + 0.5f) * cellSize.z - scale.z * 0.5f;
+        float floor = -scale.y * 0.5f + beam;
+        float upperFloor = beam * 0.5f;
+        float rise = upperFloor - floor;
+        ClearAssemblyPassage(structure, new Bounds(
+            new Vector3(startX + (run + landingLength) * 0.5f, 0f, z),
+            new Vector3(run + landingLength, scale.y, width + 0.2f)), floor, rise / run, startX, run);
         GameObject section = new GameObject("Ramp section");
         section.transform.SetParent(structure, false);
-        section.transform.localPosition = Vector3.Scale((Vector3)cell + Vector3.one * 0.5f, cellScale) - Vector3.one * 0.5f;
-        Vector3 scale = structure.lossyScale;
         // Cancel the assembly scale before rotating tiles, so their colliders do not shear.
         section.transform.localScale = new Vector3(1f / scale.x, 1f / scale.y, 1f / scale.z);
-        Vector3 cellSize = Vector3.Scale(scale, cellScale);
-        float thickness = ModuleBeamWidth;
-        float beam = ModuleBeamWidth;
-        float width = cellSize.x * 0.28f;
-        float run = cellSize.z * 0.55f;
-        float rise = cellSize.y * 0.25f;
-        float landingLength = cellSize.z * 0.25f;
-        float x = -cellSize.x * 0.5f + thickness + width * 0.5f + 0.1f;
-        float startZ = -cellSize.z * 0.4f;
-        float floor = -cellSize.y * 0.5f + thickness;
-        Quaternion slope = Quaternion.Euler(-Mathf.Atan2(rise, run) * Mathf.Rad2Deg, 0f, 0f);
-        Vector3 surfaceCenter = new Vector3(x, floor + rise * 0.5f, startZ + run * 0.5f);
+        Quaternion slope = Quaternion.Euler(0f, 90f, 0f) *
+            Quaternion.Euler(-Mathf.Atan2(rise, run) * Mathf.Rad2Deg, 0f, 0f);
+        Vector3 surfaceCenter = new Vector3(startX + run * 0.5f, floor + rise * 0.5f, z);
         CreateFramedTile(section.transform, "Ramp tile",
-            surfaceCenter - slope * Vector3.up * (thickness * PanelThicknessRatio * 0.5f),
-            slope, new Vector3(width, thickness, Mathf.Sqrt(run * run + rise * rise)), beam, material);
+            surfaceCenter - slope * Vector3.up * (beam * 0.5f),
+            slope, new Vector3(width, beam, Mathf.Sqrt(run * run + rise * rise)), beam, material);
         CreateFramedTile(section.transform, "Landing tile",
-            new Vector3(x, floor + rise - thickness * PanelThicknessRatio * 0.5f, startZ + run + landingLength * 0.5f),
-            Quaternion.identity, new Vector3(width, thickness, landingLength), beam, material);
+            new Vector3(startX + run + landingLength * 0.5f, upperFloor - beam * 0.5f, z),
+            Quaternion.Euler(0f, 90f, 0f), new Vector3(width, beam, landingLength), beam, material);
+        foreach (Transform tile in section.transform) MakeTileWalkable(tile, beam);
+    }
+
+    private static void MakeTileWalkable(Transform tile, float beam)
+    {
+        foreach (Transform part in tile)
+        {
+            if (part.name == "Panel")
+                part.localPosition += Vector3.up * (beam - part.localScale.y) * 0.5f;
+            else if (part.name == "Junction")
+                part.localScale = Vector3.one * beam;
+        }
+    }
+
+    internal static Matrix4x4 AssemblyLocalMatrix(Transform part, Transform structure)
+    {
+        // Avoid losing seam precision when wrecks are generated far from the world origin.
+        Matrix4x4 matrix = Matrix4x4.identity;
+        for (Transform current = part; current != structure; current = current.parent)
+            matrix = Matrix4x4.TRS(current.localPosition, current.localRotation, current.localScale) * matrix;
+        return matrix;
+    }
+
+    private static Bounds AssemblyPartBounds(Transform part, Transform structure)
+    {
+        MeshFilter filter = part.GetComponent<MeshFilter>();
+        filter.sharedMesh.GetVertices(PartVertices);
+        Matrix4x4 matrix = AssemblyLocalMatrix(part, structure);
+        Bounds bounds = new Bounds(matrix.MultiplyPoint3x4(PartVertices[0]), Vector3.zero);
+        foreach (Vector3 vertex in PartVertices)
+            bounds.Encapsulate(matrix.MultiplyPoint3x4(vertex));
+        bounds.center = Vector3.Scale(bounds.center, structure.lossyScale);
+        bounds.size = Vector3.Scale(bounds.size, structure.lossyScale);
+        return bounds;
+    }
+
+    private static List<Plane> AssemblyPartPlanes(MeshFilter filter, Transform structure)
+    {
+        Vector3 scale = structure.lossyScale;
+        Matrix4x4 matrix = AssemblyLocalMatrix(filter.transform, structure);
+        filter.sharedMesh.GetVertices(PartVertices);
+        filter.sharedMesh.GetTriangles(PartTriangles, 0);
+        var planes = new List<Plane>();
+        for (int triangle = 0; triangle < PartTriangles.Count; triangle += 3)
+        {
+            Vector3 a = Point(PartTriangles[triangle]);
+            Vector3 b = Point(PartTriangles[triangle + 1]);
+            Vector3 c = Point(PartTriangles[triangle + 2]);
+            Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
+            if (normal.sqrMagnitude < 0.5f) continue;
+            Plane plane = new Plane(normal, a);
+            if (!planes.Exists(existing => Vector3.Dot(existing.normal, normal) > 0.9999f &&
+                Mathf.Abs(existing.distance - plane.distance) < 0.0001f))
+                planes.Add(plane);
+        }
+        return planes;
+
+        Vector3 Point(int vertex) =>
+            Vector3.Scale(matrix.MultiplyPoint3x4(PartVertices[vertex]), scale);
+    }
+
+    private static void CreateClippedMetalPart(Transform source, Transform structure, Bounds bounds, List<Plane> boundaries)
+    {
+        Vector3 scale = structure.lossyScale;
+        Vector3 center = bounds.center, size = bounds.size;
+        int before = structure.childCount;
+        CreateMetalPart(structure, source.name,
+            new Vector3(center.x / scale.x, center.y / scale.y, center.z / scale.z),
+            new Vector3(size.x / scale.x, size.y / scale.y, size.z / scale.z),
+            source.GetComponent<Renderer>().sharedMaterial);
+        var planes = new List<Plane>(boundaries.Count);
+        foreach (Plane boundary in boundaries)
+            planes.Add(new Plane(boundary.normal, boundary.distance + Vector3.Dot(boundary.normal, center)));
+        ScrapMetalMesh.Clip(structure.GetChild(structure.childCount - 1), planes);
+        if (structure.childCount > before && source.parent != structure)
+        {
+            Transform replacement = structure.GetChild(structure.childCount - 1);
+            Matrix4x4 parent = Matrix4x4.Scale(scale) * AssemblyLocalMatrix(source.parent, structure);
+            Quaternion rotation = Quaternion.LookRotation(parent.MultiplyVector(Vector3.forward), parent.MultiplyVector(Vector3.up));
+            replacement.SetParent(source.parent, false);
+            replacement.SetLocalPositionAndRotation(parent.inverse.MultiplyPoint3x4(center), Quaternion.Inverse(rotation));
+            Vector3 parentScale = source.parent.lossyScale;
+            replacement.localScale = new Vector3(size.x / parentScale.x, size.y / parentScale.y, size.z / parentScale.z);
+        }
+    }
+
+    private static void TrimAssemblyOpening(MeshFilter filter, Transform structure, Bounds bounds, Bounds opening)
+    {
+        List<Plane> remainingPlanes = AssemblyPartPlanes(filter, structure);
+        Vector3 low = bounds.min, high = bounds.max;
+        for (int axis = 0; axis < 3; axis++)
+        foreach (int direction in new[] { -1, 1 })
+        {
+            float limit = direction < 0 ? opening.min[axis] : opening.max[axis];
+            Vector3 normal = Vector3.zero;
+            normal[axis] = direction;
+            Plane inside = new Plane(normal, -direction * limit);
+            bool outside = direction < 0 ? low[axis] < limit - 0.01f : high[axis] > limit + 0.01f;
+            if (outside)
+            {
+                var planes = new List<Plane>(remainingPlanes) { inside.flipped };
+                CreateClippedMetalPart(filter.transform, structure, bounds, planes);
+            }
+            remainingPlanes.Add(inside);
+            if (direction < 0) low[axis] = Mathf.Max(low[axis], limit);
+            else high[axis] = Mathf.Min(high[axis], limit);
+            if (high[axis] - low[axis] <= 0.01f) return;
+        }
+    }
+
+    private static void ClearAssemblyPassage(Transform structure, Bounds passage, float floor,
+        float slope = 0f, float start = 0f, float run = 0f)
+    {
+        foreach (MeshFilter filter in structure.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Transform part = filter.transform;
+            Bounds bounds = AssemblyPartBounds(part, structure);
+            if (!bounds.Intersects(passage)) continue;
+            float low = floor + slope * Mathf.Clamp(bounds.min.x - start, 0f, run);
+            float high = floor + slope * Mathf.Clamp(bounds.max.x - start, 0f, run);
+            if (bounds.max.y <= (slope == 0f ? floor - ModuleBeamWidth : low) + 0.0001f ||
+                slope > 0f && bounds.min.y >= high + 2.6f) continue;
+            if (slope == 0f)
+            {
+                Vector3 openingLow = passage.min;
+                openingLow.y = Mathf.Max(openingLow.y, floor - ModuleBeamWidth);
+                Bounds opening = new Bounds();
+                opening.SetMinMax(openingLow, passage.max);
+                TrimAssemblyOpening(filter, structure, bounds, opening);
+            }
+            else if (part.name == "Deck")
+            {
+                float cutStart = Mathf.Max(passage.min.x, start + (bounds.min.y - 2.6f - floor) / slope);
+                Vector3 cutLow = Vector3.Max(bounds.min, new Vector3(cutStart, bounds.min.y, passage.min.z));
+                Vector3 cutHigh = Vector3.Min(bounds.max, new Vector3(passage.max.x, bounds.max.y, passage.max.z));
+                Material material = part.GetComponent<Renderer>().sharedMaterial;
+                Vector3 scale = structure.lossyScale;
+                List<Plane> boundaries = AssemblyPartPlanes(filter, structure);
+                KeepDeck(bounds.min.x, bounds.max.x, bounds.min.z, cutLow.z);
+                KeepDeck(bounds.min.x, bounds.max.x, cutHigh.z, bounds.max.z);
+                KeepDeck(bounds.min.x, cutLow.x, cutLow.z, cutHigh.z);
+                KeepDeck(cutHigh.x, bounds.max.x, cutLow.z, cutHigh.z);
+
+                void KeepDeck(float minX, float maxX, float minZ, float maxZ)
+                {
+                    if (maxX - minX <= 0.01f || maxZ - minZ <= 0.01f) return;
+                    Vector3 center = new Vector3((minX + maxX) * 0.5f, bounds.center.y, (minZ + maxZ) * 0.5f);
+                    Vector3 size = new Vector3(maxX - minX, bounds.size.y, maxZ - minZ);
+                    CreateMetalPart(structure, "Deck",
+                        new Vector3(center.x / scale.x, center.y / scale.y, center.z / scale.z),
+                        new Vector3(size.x / scale.x, size.y / scale.y, size.z / scale.z), material);
+                    // Preserve any exterior corner cuts in the surviving floor strips.
+                    var planes = new List<Plane>(boundaries.Count);
+                    foreach (Plane boundary in boundaries)
+                        planes.Add(new Plane(boundary.normal, boundary.distance + Vector3.Dot(boundary.normal, center)));
+                    ScrapMetalMesh.Clip(structure.GetChild(structure.childCount - 1), planes);
+                }
+            }
+            part.gameObject.SetActive(false);
+            part.SetParent(null, true);
+            UnityEngine.Rendering.CoreUtils.Destroy(part.gameObject);
+        }
+    }
+
+    private static void CreateAssemblyEntrances(Transform parent, Material material, ShipAssemblyShape shape)
+    {
+        IEnumerator work = BuildAssemblyEntrances(parent, material, shape);
+        while (work.MoveNext()) { }
+    }
+
+    private static IEnumerator BuildAssemblyEntrances(Transform parent, Material material, ShipAssemblyShape shape)
+    {
+        Transform structure = parent.Find("Ship assembly");
+        Vector3 scale = structure.lossyScale;
+        Vector3Int grid = AssemblyGridSize(shape);
+        Vector3 cellSize = new Vector3(scale.x / grid.x, scale.y / grid.y, scale.z / grid.z);
+        float bevel = AssemblyBevelWidth(cellSize);
+        GameObject entrances = new GameObject("Entrances");
+        entrances.transform.SetParent(structure, false);
+        entrances.transform.localScale = new Vector3(1f / scale.x, 1f / scale.y, 1f / scale.z);
+        for (int level = 0; level < grid.y; level++)
+        foreach (int axis in new[] { 0, 2 })
+        foreach (int direction in new[] { -1, 1 })
+        {
+            Vector3Int selected = Vector3Int.zero;
+            bool found = false;
+            int bestScore = int.MinValue;
+            int rampRow = shape == ShipAssemblyShape.Cross ? 1 : 0;
+            for (int x = 0; x < grid.x; x++)
+            for (int z = 0; z < grid.z; z++)
+            {
+                Vector3Int cell = new Vector3Int(x, level, z);
+                Vector3Int neighbor = cell;
+                neighbor[axis] += direction;
+                if (!AssemblyHasCell(shape, cell) || AssemblyHasCell(shape, neighbor)) continue;
+                int score = axis == 0 ? Mathf.Abs(z - rampRow) : -Mathf.Abs(x - grid.x / 2);
+                if (found && score <= bestScore) continue;
+                selected = cell;
+                found = true;
+                bestScore = score;
+            }
+            if (!found) continue;
+            int tangent = axis == 0 ? 2 : 0;
+            float floor = -scale.y * 0.5f + level * cellSize.y +
+                (level == 0 ? ModuleBeamWidth : ModuleBeamWidth * 0.5f);
+            float width = cellSize[tangent] * 0.36f;
+            float height = cellSize.y * 0.7f;
+            float depth = bevel + ModuleBeamWidth * 0.5f;
+            Vector3 center = Vector3.Scale((Vector3)selected + Vector3.one * 0.5f, cellSize) - scale * 0.5f;
+            center[axis] += direction * (cellSize[axis] * 0.5f - (depth - ModuleBeamWidth) * 0.5f);
+            center.y = floor + (height - ModuleBeamWidth) * 0.5f;
+            Vector3 size = Vector3.one;
+            size[axis] = depth + ModuleBeamWidth;
+            size[tangent] = width;
+            size.y = height + ModuleBeamWidth;
+            ClearAssemblyPassage(structure, new Bounds(center, size), floor);
+            center[axis] = ((float)selected[axis] + 0.5f) * cellSize[axis] - scale[axis] * 0.5f +
+                direction * (cellSize[axis] * 0.5f - depth * 0.5f);
+            center.y = floor - ModuleBeamWidth * 0.5f;
+            CreateFramedTile(entrances.transform, "Entrance threshold", center,
+                Quaternion.Euler(0f, axis == 0 ? 90f : 0f, 0f),
+                new Vector3(width, ModuleBeamWidth, depth), ModuleBeamWidth, material);
+            MakeTileWalkable(entrances.transform.GetChild(entrances.transform.childCount - 1), ModuleBeamWidth);
+            yield return null;
+        }
+    }
+
+    private static void CreateAssemblyInteriorBevels(Transform parent, Material material, ShipAssemblyShape shape,
+        Dictionary<(Vector3Int cell, int axis), AssemblyPartition> partitions)
+    {
+        IEnumerator work = BuildAssemblyInteriorBevels(parent, material, shape, partitions);
+        while (work.MoveNext()) { }
+    }
+
+    private static IEnumerator BuildAssemblyInteriorBevels(Transform parent, Material material, ShipAssemblyShape shape,
+        Dictionary<(Vector3Int cell, int axis), AssemblyPartition> partitions)
+    {
+        Transform structure = parent.Find("Ship assembly");
+        Vector3 scale = structure.lossyScale;
+        Vector3Int grid = AssemblyGridSize(shape);
+        Vector3 cellSize = new Vector3(scale.x / grid.x, scale.y / grid.y, scale.z / grid.z);
+        float width = ModuleBeamWidth * 2f;
+        float hullWidth = AssemblyBevelWidth(cellSize);
+        List<AssemblyBevel> hull = AssemblyBevels(shape, grid, scale, cellSize);
+        GameObject bevels = new GameObject("Interior bevels");
+        bevels.transform.SetParent(structure, false);
+        bevels.transform.localScale = new Vector3(1f / scale.x, 1f / scale.y, 1f / scale.z);
+        GameObject corners = new GameObject("Interior corner segments");
+        corners.transform.SetParent(structure, false);
+        corners.transform.localScale = bevels.transform.localScale;
+        for (int x = 0; x < grid.x; x++)
+        for (int y = 0; y < grid.y; y++)
+        for (int z = 0; z < grid.z; z++)
+        {
+            Vector3Int cell = new Vector3Int(x, y, z);
+            if (!AssemblyHasCell(shape, cell)) continue;
+            foreach (int vertical in new[] { -1, 1 })
+            {
+                foreach (int axis in new[] { 0, 2 })
+                foreach (int direction in new[] { -1, 1 })
+                {
+                    if (!Enabled(cell, axis, direction, vertical)) continue;
+                    int tangent = axis == 0 ? 2 : 0;
+                    float low = -Face(cell, tangent, -1).limit;
+                    float high = Face(cell, tangent, 1).limit;
+                    if (Enabled(cell, tangent, -1, vertical)) low += width;
+                    if (Enabled(cell, tangent, 1, vertical)) high -= width;
+                    WallStrip(bevels.transform, cell, axis, direction, vertical, low, high);
+                }
+                foreach (int dx in new[] { -1, 1 })
+                foreach (int dz in new[] { -1, 1 })
+                {
+                    if (!Enabled(cell, 0, dx, vertical) || !Enabled(cell, 2, dz, vertical)) continue;
+                    Transform segment = Container("Interior inner corner segment", corners.transform);
+                    float endX = dx * Face(cell, 0, dx).limit;
+                    float endZ = dz * Face(cell, 2, dz).limit;
+                    WallStrip(segment, cell, 0, dx, vertical,
+                        Mathf.Min(endZ, endZ - dz * width), Mathf.Max(endZ, endZ - dz * width));
+                    WallStrip(segment, cell, 2, dz, vertical,
+                        Mathf.Min(endX, endX - dx * width), Mathf.Max(endX, endX - dx * width));
+                    RemoveEmpty(segment);
+                    // Open rooms can wrap around the far side of a two-wall junction.
+                    Vector3Int across = cell + new Vector3Int(dx, 0, dz);
+                    if (Face(cell, 0, dx).internalWall && Face(cell, 2, dz).internalWall &&
+                        AssemblyHasCell(shape, across) &&
+                        Face(across, 0, -dx).partition == AssemblyPartition.Open &&
+                        Face(across, 2, -dz).partition == AssemblyPartition.Open)
+                    {
+                        Transform outer = Container("Interior outer corner segment", corners.transform);
+                        OuterTurn(outer, cell, across, dx, dz, vertical);
+                        RemoveEmpty(outer);
+                    }
+                }
+            }
+            yield return null;
+        }
+        foreach (AssemblyBevel turn in hull)
+        {
+            if (turn.Along != 1) continue;
+            int level = Mathf.RoundToInt((turn.Corner.y + scale.y * 0.5f) / cellSize.y - 0.5f);
+            Vector3Int origin = new Vector3Int(
+                Mathf.RoundToInt((turn.Corner.x + scale.x * 0.5f -
+                    turn.DirectionA * (cellSize.x - ModuleBeamWidth) * 0.5f) / cellSize.x - 0.5f),
+                level,
+                Mathf.RoundToInt((turn.Corner.z + scale.z * 0.5f -
+                    turn.DirectionB * (cellSize.z - ModuleBeamWidth) * 0.5f) / cellSize.z - 0.5f));
+            foreach (int vertical in new[] { -1, 1 })
+            {
+                if (level == 0 && vertical < 0 || level == grid.y - 1 && vertical > 0) continue;
+                Transform segment = Container(turn.Concave ? "Interior outer corner segment" :
+                    "Interior inner corner segment", corners.transform);
+                Plane face = HullFace(turn);
+                Vector3 along = new Vector3(-turn.DirectionA, 0f, turn.DirectionB).normalized;
+                // Split re-entrant corner pieces at room boundaries instead of crossing bulkheads.
+                foreach (int a in new[] { 0, 1 })
+                foreach (int b in new[] { 0, 1 })
+                {
+                    Vector3Int cell = origin + new Vector3Int(a * turn.DirectionA, 0, b * turn.DirectionB);
+                    bool missing = !AssemblyHasCell(shape, cell);
+                    if (missing && !(turn.Concave && a == 1 && b == 1)) continue;
+                    var boundaries = CellPlanes(cell, missing);
+                    foreach (int axis in new[] { 0, 2 })
+                    foreach (int direction in new[] { -1, 1 })
+                    {
+                        if (missing)
+                        {
+                            int side = axis == 0 ? turn.DirectionA : turn.DirectionB;
+                            if (direction != side) continue;
+                            Vector3 normal = Vector3.zero;
+                            normal[axis] = side;
+                            boundaries.Add(Miter(face, new Plane(normal,
+                                -side * turn.Corner[axis] + ModuleBeamWidth * PanelThicknessRatio * 0.5f), true));
+                            continue;
+                        }
+                        if (!Enabled(cell, axis, direction, vertical)) continue;
+                        var wall = Face(cell, axis, direction);
+                        bool concave = turn.Concave && !wall.internalWall &&
+                            direction == (axis == 0 ? turn.DirectionA : turn.DirectionB);
+                        boundaries.Add(Miter(face, new Plane(wall.normal, -wall.limit), concave));
+                    }
+                    boundaries.Add(face);
+                    Vector3 position = turn.Corner;
+                    position += face.normal * (-face.distance - Vector3.Dot(face.normal, position) - width * 0.5f);
+                    position.y = Surface(cell, vertical) - vertical * width * 0.5f;
+                    Slant(segment, position, along, -face.normal - Vector3.up * vertical,
+                        hullWidth * Mathf.Sqrt(2f), boundaries);
+                    if (missing)
+                    {
+                        Transform panel = Container(vertical < 0 ? "Corner floor tile" : "Corner ceiling tile", segment);
+                        Vector3 center = turn.Corner;
+                        center.x += turn.DirectionA * (ModuleBeamWidth + hullWidth) * 0.5f;
+                        center.z += turn.DirectionB * (ModuleBeamWidth + hullWidth) * 0.5f;
+                        center.y = Surface(cell, vertical) + vertical * ModuleBeamWidth * PanelThicknessRatio * 0.5f;
+                        panel.localPosition = center;
+                        CreateMetalPart(panel, vertical < 0 ? "Deck" : "Panel", Vector3.zero,
+                            new Vector3(hullWidth, ModuleBeamWidth * PanelThicknessRatio, hullWidth), material);
+                        var flatPlanes = CellPlanes(cell, true).FindAll(plane => Mathf.Abs(plane.normal.y) < 0.5f);
+                        flatPlanes.Add(new Plane(face.normal, face.distance + width));
+                        ClipAssemblyCorners(panel.GetChild(0), structure, scale, cellSize, hullWidth, hull,
+                            null, flatPlanes, ModuleBeamWidth * 0.5f);
+                        RemoveEmpty(panel);
+                    }
+                }
+                RemoveEmpty(segment);
+            }
+            yield return null;
+        }
+
+        (AssemblyPartition partition, bool internalWall, Vector3 normal, float limit) Face(Vector3Int cell, int axis, int direction)
+        {
+            Vector3Int neighbor = cell;
+            neighbor[axis] += direction;
+            bool internalWall = AssemblyHasCell(shape, neighbor);
+            AssemblyPartition partition = internalWall
+                ? partitions[(direction > 0 ? cell : neighbor, axis)] : AssemblyPartition.Wall;
+            float inset = partition == AssemblyPartition.Open ? 0f :
+                ModuleBeamWidth * (PanelThicknessRatio + (internalWall ? 0f : 1f)) * 0.5f;
+            float coordinate = (cell[axis] + 0.5f) * cellSize[axis] - scale[axis] * 0.5f +
+                direction * (cellSize[axis] * 0.5f - inset);
+            Vector3 normal = Vector3.zero;
+            normal[axis] = direction;
+            return (partition, internalWall, normal, direction * coordinate);
+        }
+
+        bool Enabled(Vector3Int cell, int axis, int direction, int vertical)
+        {
+            var face = Face(cell, axis, direction);
+            return face.partition != AssemblyPartition.Open && (face.internalWall ||
+                !(cell.y == 0 && vertical < 0 || cell.y == grid.y - 1 && vertical > 0));
+        }
+
+        float Surface(Vector3Int cell, int vertical) => vertical < 0
+            ? -scale.y * 0.5f + cell.y * cellSize.y + ModuleBeamWidth * (cell.y == 0 ? 1f : 0.5f)
+            : -scale.y * 0.5f + (cell.y + 1) * cellSize.y -
+                ModuleBeamWidth * (cell.y == grid.y - 1 ? (1f + PanelThicknessRatio) * 0.5f : 0.5f);
+
+        List<Plane> CellPlanes(Vector3Int cell, bool missing = false)
+        {
+            var planes = new List<Plane> {
+                new Plane(Vector3.down, Surface(cell, -1)),
+                new Plane(Vector3.up, -Surface(cell, 1))
+            };
+            foreach (int axis in new[] { 0, 2 })
+            foreach (int direction in new[] { -1, 1 })
+            {
+                if (missing)
+                {
+                    Vector3 normal = Vector3.zero;
+                    normal[axis] = direction;
+                    float limit = direction * ((cell[axis] + 0.5f) * cellSize[axis] - scale[axis] * 0.5f) +
+                        cellSize[axis] * 0.5f;
+                    planes.Add(new Plane(normal, -limit));
+                    continue;
+                }
+                var face = Face(cell, axis, direction);
+                planes.Add(new Plane(face.normal, -face.limit));
+            }
+            return planes;
+        }
+
+        Plane HullFace(AssemblyBevel turn)
+        {
+            Vector3 normal = new Vector3(turn.DirectionA, 0f, turn.DirectionB).normalized;
+            return new Plane(normal, -Vector3.Dot(normal, turn.Corner) +
+                (turn.Concave ? -hullWidth : hullWidth) / Mathf.Sqrt(2f) + ModuleBeamWidth * 0.5f);
+        }
+
+        Plane Miter(Plane own, Plane other, bool concave)
+        {
+            // Nearest-wall ownership joins inside turns; re-entrant turns use the opposite bisector.
+            Vector3 normal = other.normal - own.normal;
+            Plane plane = new Plane(normal.normalized, (other.distance - own.distance) / normal.magnitude);
+            return concave ? plane.flipped : plane;
+        }
+
+        void WallStrip(Transform container, Vector3Int cell, int axis, int direction, int vertical, float low, float high)
+        {
+            var wall = Face(cell, axis, direction);
+            int tangent = axis == 0 ? 2 : 0;
+            low = Mathf.Max(low, -Face(cell, tangent, -1).limit);
+            high = Mathf.Min(high, Face(cell, tangent, 1).limit);
+            var boundaries = CellPlanes(cell);
+            var tapers = new List<Plane>();
+            foreach (int end in new[] { -1, 1 })
+            {
+                if (Face(cell, tangent, end).partition != AssemblyPartition.Open) continue;
+                Vector3Int next = cell;
+                next[tangent] += end;
+                if (AssemblyHasCell(shape, next))
+                {
+                    var continuation = Face(next, axis, direction);
+                    if (continuation.partition != AssemblyPartition.Open &&
+                        Mathf.Abs(continuation.limit - wall.limit) < 0.001f) continue;
+                }
+                float coordinate = end * Face(cell, tangent, end).limit;
+                tapers.Add(Taper(coordinate, end));
+            }
+            foreach (int side in new[] { -1, 1 })
+                if (Enabled(cell, tangent, side, vertical))
+                {
+                    var other = Face(cell, tangent, side);
+                    boundaries.Add(Miter(new Plane(wall.normal, -wall.limit), new Plane(other.normal, -other.limit), false));
+                }
+            float centerY = (cell.y + 0.5f) * cellSize.y - scale.y * 0.5f;
+            foreach (AssemblyBevel turn in hull)
+                if (turn.Along == 1 && Mathf.Abs(turn.Corner.y - centerY) < 0.01f &&
+                    direction == (axis == 0 ? turn.DirectionA : turn.DirectionB) &&
+                    Mathf.Abs(wall.limit - direction * turn.Corner[axis]) < ModuleBeamWidth * 1.5f)
+                    boundaries.Add(Miter(new Plane(wall.normal, -wall.limit), HullFace(turn),
+                        turn.Concave && !wall.internalWall));
+            if (wall.partition == AssemblyPartition.Door && vertical < 0)
+            {
+                float gap = cellSize[tangent] * 0.18f + ModuleBeamWidth;
+                float middle = (cell[tangent] + 0.5f) * cellSize[tangent] - scale[tangent] * 0.5f;
+                Emit(low, Mathf.Min(high, middle - gap), Taper(middle - gap, 1));
+                Emit(Mathf.Max(low, middle + gap), high, Taper(middle + gap, -1));
+            }
+            else Emit(low, high);
+
+            Plane Taper(float end, int outward)
+            {
+                Vector3 normal = Vector3.up * -vertical;
+                normal[tangent] = outward;
+                return new Plane(normal.normalized,
+                    (vertical * Surface(cell, vertical) - outward * end) / normal.magnitude);
+            }
+
+            void Emit(float start, float end, Plane? taper = null)
+            {
+                if (end - start <= 0.01f) return;
+                Vector3 position = Vector3.zero;
+                position[axis] = direction * wall.limit - direction * width * 0.5f;
+                position[tangent] = (start + end) * 0.5f;
+                position.y = Surface(cell, vertical) - vertical * width * 0.5f;
+                Vector3 along = Vector3.zero;
+                along[tangent] = 1f;
+                var planes = new List<Plane>(boundaries);
+                planes.Add(new Plane(along, -end));
+                planes.Add(new Plane(-along, start));
+                var ends = new List<Plane>(tapers);
+                if (taper.HasValue) ends.Add(taper.Value);
+                Vector3 normal = (-wall.normal - Vector3.up * vertical).normalized;
+                Plane cove = new Plane(normal, position);
+                // A second sloped face closes each end; clipping the thin cove alone leaves a hole.
+                foreach (Plane cap in ends) planes.Add(Miter(cove, cap, false));
+                Slant(container, position, along, normal, end - start, planes);
+                foreach (Plane cap in ends)
+                {
+                    var capPlanes = new List<Plane>(boundaries) {
+                        new Plane(along, -end), new Plane(-along, start), Miter(cap, cove, false)
+                    };
+                    foreach (Plane other in ends)
+                        if (!other.Equals(cap)) capPlanes.Add(Miter(cap, other, false));
+                    Vector3 capPosition = position;
+                    float outward = Mathf.Sign(cap.normal[tangent]);
+                    float endpoint = -(cap.distance + cap.normal.y * Surface(cell, vertical)) / cap.normal[tangent];
+                    capPosition[tangent] = endpoint - outward * width * 0.5f;
+                    Slant(container, capPosition, -wall.normal, cap.normal, width, capPlanes);
+                }
+            }
+        }
+
+        void OuterTurn(Transform container, Vector3Int cell, Vector3Int across, int dx, int dz, int vertical)
+        {
+            Vector3 corner = ((Vector3)cell + Vector3.one * 0.5f);
+            corner = Vector3.Scale(corner, cellSize) - scale * 0.5f;
+            corner.x += dx * cellSize.x * 0.5f;
+            corner.z += dz * cellSize.z * 0.5f;
+            foreach (int axis in new[] { 0, 2 })
+            {
+                int direction = axis == 0 ? dx : dz;
+                int tangent = axis == 0 ? 2 : 0;
+                int side = axis == 0 ? dz : dx;
+                Vector3 normal = Vector3.zero, otherNormal = Vector3.zero, along = Vector3.zero;
+                normal[axis] = -direction;
+                otherNormal[tangent] = -side;
+                along[tangent] = 1f;
+                float inset = ModuleBeamWidth * PanelThicknessRatio * 0.5f;
+                Plane own = new Plane(normal, direction * corner[axis] + inset);
+                Plane other = new Plane(otherNormal, side * corner[tangent] + inset);
+                var boundaries = CellPlanes(across);
+                boundaries.Add(Miter(own, other, true));
+                boundaries.Add(new Plane(normal, direction * corner[axis] + ModuleBeamWidth * 0.5f));
+                Vector3 position = corner;
+                position[axis] += direction * (inset + width * 0.5f);
+                position[tangent] += side * (inset + width) * 0.5f;
+                position.y = Surface(across, vertical) - vertical * width * 0.5f;
+                Slant(container, position, along, -normal - Vector3.up * vertical, inset + width, boundaries);
+            }
+        }
+
+        void Slant(Transform container, Vector3 surface, Vector3 along, Vector3 normal, float length, List<Plane> boundaries)
+        {
+            normal.Normalize();
+            Quaternion rotation = Quaternion.LookRotation(along, normal);
+            float beam = ModuleBeamWidth;
+            if (length > beam * 2f + 0.01f)
+            {
+                CreateFramedTile(container, "Interior corner tile", surface - normal * beam * 0.5f, rotation,
+                    new Vector3(width * Mathf.Sqrt(2f), beam, length), beam, material);
+                MakeTileWalkable(container.GetChild(container.childCount - 1), beam);
+            }
+            else
+            {
+                Transform tile = Container("Interior corner tile", container);
+                tile.SetLocalPositionAndRotation(surface - normal * beam * PanelThicknessRatio * 0.5f, rotation);
+                CreateMetalPart(tile, "Panel", Vector3.zero,
+                    new Vector3(width * Mathf.Sqrt(2f), beam * PanelThicknessRatio, length), material);
+            }
+            Transform created = container.GetChild(container.childCount - 1);
+            var parts = new List<Transform>();
+            foreach (Transform part in created) parts.Add(part);
+            foreach (Transform part in parts)
+                ClipAssemblyCorners(part, structure, scale, cellSize, hullWidth, hull, null, boundaries, beam * 0.5f);
+            RemoveEmpty(created);
+        }
+
+        Transform Container(string name, Transform container)
+        {
+            GameObject section = new GameObject(name);
+            section.transform.SetParent(container, false);
+            return section.transform;
+        }
+
+        void RemoveEmpty(Transform section)
+        {
+            if (section.childCount > 0) return;
+            section.SetParent(null, true);
+            UnityEngine.Rendering.CoreUtils.Destroy(section.gameObject);
+        }
     }
 
     private static void CreateInteriorSlopedRoof(Transform parent, Material material, ShipAssemblyShape shape)
@@ -1043,6 +1841,7 @@ public class FallingScrapSpawner : MonoBehaviour
 
     private static void CreateFrameJunctions(Transform parent, Material material, bool flush = false)
     {
+        using var sample = JunctionMarker.Auto();
         var beams = new List<(Vector3 center, Vector3 size, int axis)>();
         Vector3 worldScale = parent.lossyScale;
         foreach (Transform part in parent)
@@ -1053,17 +1852,20 @@ public class FallingScrapSpawner : MonoBehaviour
             int axis = worldSize.x >= worldSize.y && worldSize.x >= worldSize.z ? 0 : worldSize.y >= worldSize.z ? 1 : 2;
             beams.Add((part.localPosition, size, axis));
         }
+        beams.Sort((first, second) => (first.center.x - first.size.x * 0.5f)
+            .CompareTo(second.center.x - second.size.x * 0.5f));
         var junctions = new HashSet<Vector3Int>();
         for (int a = 0; a < beams.Count; a++)
         for (int b = a + 1; b < beams.Count; b++)
         {
             var first = beams[a];
             var second = beams[b];
+            if (second.center.x - second.size.x * 0.5f > first.center.x + first.size.x * 0.5f + 0.00001f) break;
+            if (first.axis == second.axis) continue;
             Vector3 low = Vector3.Max(first.center - first.size * 0.5f, second.center - second.size * 0.5f);
             Vector3 high = Vector3.Min(first.center + first.size * 0.5f, second.center + second.size * 0.5f);
             Vector3 overlap = high - low;
             if (overlap.x < -0.00001f || overlap.y < -0.00001f || overlap.z < -0.00001f) continue;
-            if (first.axis == second.axis) continue;
             Vector3 position = (low + high) * 0.5f;
             float width = 0f;
             for (int axis = 0; axis < 3; axis++)

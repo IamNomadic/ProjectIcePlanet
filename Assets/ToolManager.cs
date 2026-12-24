@@ -31,6 +31,8 @@ public class ToolManager : MonoBehaviour
 
     private void OnEnable()
     {
+        GameSettings.BindingsChanged += ApplyBindings;
+        ApplyBindings();
         if (toggleGrappleAction != null)
         {
             toggleGrappleAction.action.Enable();
@@ -46,6 +48,7 @@ public class ToolManager : MonoBehaviour
 
     private void OnDisable()
     {
+        GameSettings.BindingsChanged -= ApplyBindings;
         if (toggleGrappleAction != null)
         {
             toggleGrappleAction.action.performed -= OnToggleGrapple;
@@ -59,8 +62,15 @@ public class ToolManager : MonoBehaviour
         }
     }
 
+    private void ApplyBindings()
+    {
+        if (toggleGrappleAction != null) GameSettings.LoadBinding(toggleGrappleAction.action);
+        if (emptyHandsAction != null) GameSettings.LoadBinding(emptyHandsAction.action);
+    }
+
     private void OnToggleGrapple(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f) return;
         if (hasGrappleUnlocked)
         {
             ToggleTool(ToolSlot.Grapple);
@@ -69,6 +79,7 @@ public class ToolManager : MonoBehaviour
 
     private void OnEmptyHands(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f) return;
         EquipTool(ToolSlot.Empty);
     }
 

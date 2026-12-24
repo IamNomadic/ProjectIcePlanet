@@ -3,6 +3,8 @@ using System.Collections.Generic;
 
 public static class FallingScrapEffects
 {
+    private static Material flameMaterial;
+    private static Material chemicalMaterial;
     private static readonly Dictionary<(Color, Color, Color), Gradient> Gradients =
         new Dictionary<(Color, Color, Color), Gradient>();
     private static readonly Dictionary<(float, float), AnimationCurve> SizeCurves =
@@ -13,7 +15,7 @@ public static class FallingScrapEffects
         GameObject trail = new GameObject("Fire and smoke trail");
         trail.transform.position = fragment.position;
 
-        ParticleSystem fire = CreateSystem("Fire", trail.transform, material, true, 250);
+        ParticleSystem fire = CreateFireSystem("Fire", trail.transform, material, true, 250);
         ParticleSystem.MainModule fireMain = fire.main;
         fireMain.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.75f);
         float flameScale = large ? scale * 2.2f : scale;
@@ -25,6 +27,7 @@ public static class FallingScrapEffects
         SetEmission(fire, (large ? 85f : 45f) * intensity, 0);
         SetVelocity(fire, 1f, 4f, 0.8f);
         SetSphere(fire, 0.3f * flameScale);
+        SetFlameMotion(fire, Mathf.Min(scale, 3f));
 
         ParticleSystem smoke = CreateSystem("Smoke", trail.transform, material, true, 200);
         ParticleSystem.MainModule smokeMain = smoke.main;
@@ -52,7 +55,7 @@ public static class FallingScrapEffects
         GameObject trail = new GameObject("Fire and smoke trail");
         trail.transform.SetPositionAndRotation(fragment.position, fragment.rotation);
         float cellSize = 2f * Mathf.Max(halfExtents.x, halfExtents.y, halfExtents.z);
-        float cellIntensity = intensity / Mathf.Sqrt(centers.Length);
+        float cellIntensity = intensity / centers.Length;
         Vector3 compressionOffset = Quaternion.Inverse(fragment.rotation) * Vector3.down * (cellSize * 0.35f);
         foreach (Vector3 center in centers)
         {
@@ -68,7 +71,7 @@ public static class FallingScrapEffects
     private static void CreateCompressionFire(Transform trail, Vector3 fragmentPosition, Material material,
         float scale, float intensity, float fragmentRadius)
     {
-        ParticleSystem compression = CreateSystem("Compression fire", trail, material, true, 180);
+        ParticleSystem compression = CreateFireSystem("Compression fire", trail, material, true, 180);
         compression.transform.position = fragmentPosition + Vector3.down * (fragmentRadius * 0.7f);
         ParticleSystem.MainModule main = compression.main;
         main.simulationSpace = ParticleSystemSimulationSpace.Local;
@@ -81,6 +84,7 @@ public static class FallingScrapEffects
         SetColorOverLifetime(compression, new Color(1f, 0.92f, 0.55f, 0.8f),
             new Color(1f, 0.42f, 0.04f, 0.7f), new Color(0.7f, 0.08f, 0.01f, 0f));
         SetSizeOverLifetime(compression, 0.8f, 1.15f);
+        SetFlameMotion(compression, Mathf.Min(scale, 3f));
         compression.Play();
     }
 
@@ -100,7 +104,7 @@ public static class FallingScrapEffects
         GameObject effect = new GameObject("Scrap impact explosion");
         effect.transform.SetPositionAndRotation(position + normal * 0.05f, Quaternion.LookRotation(normal));
 
-        ParticleSystem fire = CreateSystem("Explosion fire", effect.transform, material, false, 150);
+        ParticleSystem fire = CreateFireSystem("Explosion fire", effect.transform, material, false, 150);
         ParticleSystem.MainModule fireMain = fire.main;
         fireMain.startLifetime = new ParticleSystem.MinMaxCurve(0.3f, 0.7f);
         fireMain.startSize = new ParticleSystem.MinMaxCurve(0.7f * scale, 1.5f * scale);
@@ -109,8 +113,9 @@ public static class FallingScrapEffects
         SetColorOverLifetime(fire, new Color(1f, 0.9f, 0.45f, 1f),
             new Color(1f, 0.35f, 0.02f, 0.9f), new Color(0.4f, 0.04f, 0.01f, 0f));
         SetSizeOverLifetime(fire, 0.7f, 1.5f);
-        SetEmission(fire, 0f, Mathf.RoundToInt(24f * intensity));
+        SetEmission(fire, 0f, Mathf.Max(1, Mathf.RoundToInt(24f * intensity)));
         SetHemisphere(fire);
+        SetFlameMotion(fire, Mathf.Min(scale, 3f));
 
         ParticleSystem smoke = CreateSystem("Explosion smoke", effect.transform, material, false, 100);
         ParticleSystem.MainModule smokeMain = smoke.main;
@@ -121,7 +126,7 @@ public static class FallingScrapEffects
         SetColorOverLifetime(smoke, new Color(0.25f, 0.2f, 0.17f, 0.65f),
             new Color(0.13f, 0.13f, 0.13f, 0.5f), new Color(0.2f, 0.2f, 0.2f, 0f));
         SetSizeOverLifetime(smoke, 0.8f, 2f);
-        SetEmission(smoke, 0f, Mathf.RoundToInt(14f * intensity));
+        SetEmission(smoke, 0f, Mathf.Max(1, Mathf.RoundToInt(14f * intensity)));
         SetHemisphere(smoke);
 
         ParticleSystem sparks = CreateSystem("Impact sparks", effect.transform, material, false, 100);
@@ -132,7 +137,7 @@ public static class FallingScrapEffects
         sparksMain.startColor = new Color(1f, 0.75f, 0.2f, 1f);
         sparksMain.gravityModifier = 1f;
         SetColorOverLifetime(sparks, Color.white, new Color(1f, 0.35f, 0.02f, 1f), new Color(0.6f, 0.05f, 0f, 0f));
-        SetEmission(sparks, 0f, Mathf.RoundToInt(20f * intensity));
+        SetEmission(sparks, 0f, Mathf.Max(1, Mathf.RoundToInt(20f * intensity)));
         SetHemisphere(sparks);
 
         fire.Play();
@@ -148,7 +153,7 @@ public static class FallingScrapEffects
         GameObject effect = new GameObject("Scrap impact explosion");
         effect.transform.position = position;
         float scale = 3f * Mathf.Max(halfExtents.x, halfExtents.y, halfExtents.z);
-        float cellIntensity = intensity / Mathf.Sqrt(centers.Length);
+        float cellIntensity = intensity / centers.Length;
         foreach (Vector3 center in centers)
         {
             Vector3 cellCenter = impactCenter + rotation * center;
@@ -157,6 +162,7 @@ public static class FallingScrapEffects
             burst.name = "Assembly impact";
             burst.transform.SetParent(effect.transform, true);
         }
+
         Object.Destroy(effect, 2.5f);
     }
 
@@ -172,7 +178,7 @@ public static class FallingScrapEffects
         main.duration = loop ? 5f : 1f;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
         main.scalingMode = ParticleSystemScalingMode.Shape;
-        main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;
+        main.cullingMode = loop ? ParticleSystemCullingMode.Pause : ParticleSystemCullingMode.Automatic;
         main.maxParticles = maxParticles;
         ParticleSystemRenderer renderer = obj.GetComponent<ParticleSystemRenderer>();
         renderer.sharedMaterial = material;
@@ -181,10 +187,104 @@ public static class FallingScrapEffects
         return system;
     }
 
+    public static GameObject CreateGroundFire(Vector3 position, Vector3 normal, Material material, float intensity)
+    {
+        GameObject effect = new GameObject("Barrel ground fire");
+        effect.transform.SetPositionAndRotation(position + normal * 0.04f, Quaternion.FromToRotation(Vector3.up, normal));
+        ParticleSystem fire = CreateFireSystem("Ground flames", effect.transform, material, true, 140);
+        var main = fire.main;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.5f, 0.95f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.5f, 1.15f);
+        main.startSpeed = 0f;
+        main.startColor = Color.white;
+        SetSphere(fire, 0.35f);
+        SetVelocity(fire, 0.8f, 2.4f, 0.25f);
+        SetEmission(fire, 55f * intensity, 0);
+        SetColorOverLifetime(fire, new Color(1f, 0.85f, 0.35f, 0.9f),
+            new Color(1f, 0.35f, 0.04f, 0.75f), new Color(0.65f, 0.05f, 0.01f, 0f));
+        SetSizeOverLifetime(fire, 0.55f, 1.15f);
+        SetFlameMotion(fire, 1f);
+        ParticleSystem smoke = CreateSystem("Ground smoke", effect.transform, material, true, 80);
+        main = smoke.main;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(1.1f, 2f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.45f, 0.85f);
+        main.startSpeed = 0f;
+        main.startColor = Color.white;
+        SetSphere(smoke, 0.3f);
+        SetVelocity(smoke, 0.5f, 1.2f, 0.3f);
+        SetEmission(smoke, 12f * intensity, 0);
+        SetSizeOverLifetime(smoke, 0.65f, 2f);
+        SetColorOverLifetime(smoke, new Color(0.15f, 0.13f, 0.12f, 0.4f),
+            new Color(0.2f, 0.19f, 0.18f, 0.25f), new Color(0.23f, 0.23f, 0.23f, 0f));
+        ParticleSystem embers = CreateSystem("Ground embers", effect.transform, material, true, 40);
+        main = embers.main;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.6f, 1.2f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.025f, 0.065f);
+        main.startSpeed = 0f;
+        main.startColor = Color.white;
+        main.gravityModifier = 0.2f;
+        SetSphere(embers, 0.35f);
+        SetVelocity(embers, 1f, 2.8f, 0.4f);
+        SetEmission(embers, 9f * intensity, 0);
+        SetColorOverLifetime(embers, new Color(1f, 0.8f, 0.2f, 1f),
+            new Color(1f, 0.3f, 0.02f, 0.8f), new Color(0.6f, 0.05f, 0f, 0f));
+        fire.Play();
+        smoke.Play();
+        embers.Play();
+        return effect;
+    }
+
+    private static ParticleSystem CreateFireSystem(string name, Transform parent, Material material, bool loop, int count)
+    {
+        if (material.shader.name == "Permafrost/ScrapParticles")
+        {
+            if (flameMaterial == null) flameMaterial = Resources.Load<Material>("ScrapFire");
+            if (flameMaterial == null || !flameMaterial.shader.isSupported)
+                throw new System.InvalidOperationException("The scrap fire material is missing or unsupported.");
+            material = flameMaterial;
+        }
+        return CreateSystem(name, parent, material, loop, count);
+    }
+
+    public static void ApplyChemicalStyle(GameObject effect)
+    {
+        if (chemicalMaterial == null) chemicalMaterial = Resources.Load<Material>("ChemicalFire");
+        if (chemicalMaterial == null || !chemicalMaterial.shader.isSupported)
+            throw new System.InvalidOperationException("The chemical fire material is missing or unsupported.");
+        foreach (ParticleSystem system in effect.GetComponentsInChildren<ParticleSystem>())
+        {
+            var main = system.main;
+            if (system.name.Contains("smoke") || system.name == "Smoke") continue;
+            main.startColor = Color.white;
+            bool flame = system.name == "Fire" || system.name.Contains("fire") || system.name == "Ground flames";
+            if (flame) system.GetComponent<ParticleSystemRenderer>().sharedMaterial = chemicalMaterial;
+            SetColorOverLifetime(system, new Color(0.8f, 1f, 0.85f, 0.9f),
+                new Color(0.8f, 0.9f, 1f, 0.8f), new Color(0.8f, 0.6f, 1f, 0f));
+        }
+    }
+
+    private static void SetFlameMotion(ParticleSystem system, float scale)
+    {
+        var main = system.main;
+        main.startRotation = new ParticleSystem.MinMaxCurve(-0.15f, 0.15f);
+        var noise = system.noise;
+        noise.enabled = true;
+        noise.strength = new ParticleSystem.MinMaxCurve(0.08f * scale, 0.22f * scale);
+        noise.frequency = 0.8f;
+        noise.scrollSpeed = 0.45f;
+        noise.octaveCount = 2;
+        var renderer = system.GetComponent<ParticleSystemRenderer>();
+        renderer.renderMode = ParticleSystemRenderMode.Stretch;
+        renderer.velocityScale = 0.03f;
+        renderer.lengthScale = 1.25f;
+    }
     private static void SetEmission(ParticleSystem system, float rate, int burstCount)
     {
         ParticleSystem.EmissionModule emission = system.emission;
         emission.rateOverTime = rate;
+        var main = system.main;
+        main.maxParticles = Mathf.Min(main.maxParticles,
+            Mathf.Max(6, Mathf.CeilToInt(rate * main.startLifetime.constantMax) + burstCount + 4));
         if (burstCount > 0)
         {
             emission.burstCount = 1;
@@ -243,5 +343,35 @@ public static class FallingScrapEffects
         ParticleSystem.ColorOverLifetimeModule color = system.colorOverLifetime;
         color.enabled = true;
         color.color = gradient;
+    }
+}
+
+internal sealed class ScrapDamageBurn : MonoBehaviour
+{
+    private GameObject fire;
+    private float remaining = 18f;
+
+    public void Initialize(Vector3 point, Vector3 normal, Material material, float intensity)
+    {
+        fire = FallingScrapEffects.CreateGroundFire(point, normal, material, intensity * 0.2f);
+        fire.name = "Damage edge fire";
+        fire.transform.SetParent(transform, true);
+        foreach (ParticleSystem system in fire.GetComponentsInChildren<ParticleSystem>())
+        {
+            var main = system.main;
+            main.maxParticles = system.name == "Ground flames" ? 24 : system.name == "Ground smoke" ? 12 : 6;
+        }
+    }
+
+    private void Update()
+    {
+        remaining -= Time.deltaTime;
+        if (remaining <= 0f) Destroy(this);
+    }
+
+    private void OnDestroy()
+    {
+        FallingScrapEffects.StopTrail(fire);
+        fire = null;
     }
 }

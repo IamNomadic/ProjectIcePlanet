@@ -52,11 +52,13 @@ public class ChaseBehaviorTests
         controller.SetActive(true);
         yield return null;
 
+        Assert.That(panel.activeSelf, Is.False, "The serialized legacy scene menu must stay disabled.");
+        panel = pause.MenuPanel;
         pause.OpenMenu();
         Assert.That(Time.timeScale, Is.Zero);
         Button exit = panel.transform.Find("Exit to Menu").GetComponent<Button>();
         GameObject confirmation = panel.transform.Find("Exit Confirmation").gameObject;
-        Assert.That(exit.GetComponent<LayoutElement>().ignoreLayout, Is.True);
+        Assert.That(panel.GetComponent<GridLayoutGroup>(), Is.Null, "Runtime pause must not inherit the legacy grid.");
         Assert.That(confirmation.activeSelf, Is.False);
         exit.onClick.Invoke();
         Assert.That(confirmation.activeSelf, Is.True);
@@ -96,6 +98,8 @@ public class ChaseBehaviorTests
         controller.SetActive(true);
         yield return null;
 
+        Assert.That(panel.activeSelf, Is.False);
+        panel = pause.MenuPanel;
         pause.OpenMenu();
         PauseMenu.GameIsPaused = true;
         panel.transform.Find("Exit to Menu").GetComponent<Button>().onClick.Invoke();
@@ -105,6 +109,61 @@ public class ChaseBehaviorTests
         Assert.That(Time.timeScale, Is.EqualTo(1f));
         Assert.That(PauseMenu.GameIsPaused, Is.False);
         Assert.That(Cursor.visible, Is.True);
+    }
+
+    [UnityTest]
+    public IEnumerator RuntimePauseReplacesLegacyControlsAndRestoresOwnedCursorAndSlowMotion()
+    {
+        GameObject controller = new GameObject("Runtime pause replacement test");
+        controller.transform.SetParent(player.transform);
+        controller.SetActive(false);
+        RebindMenuUI menu = controller.AddComponent<RebindMenuUI>();
+        GameObject legacy = new GameObject("Legacy scene pause", typeof(RectTransform), typeof(PauseMenu));
+        legacy.transform.SetParent(controller.transform, false);
+        PauseMenu adapter = legacy.GetComponent<PauseMenu>();
+        adapter.pause = new GameObject("Old pause control", typeof(RectTransform), typeof(Button)).GetComponent<Button>();
+        adapter.pause.transform.SetParent(legacy.transform, false);
+        adapter.unpause = new GameObject("Old resume control", typeof(RectTransform), typeof(Button)).GetComponent<Button>();
+        adapter.unpause.transform.SetParent(legacy.transform, false);
+        adapter.pauseMenu = legacy;
+        var serialized = new SerializedObject(menu);
+        serialized.FindProperty("menuPanel").objectReferenceValue = legacy;
+        serialized.ApplyModifiedPropertiesWithoutUndo();
+        controller.SetActive(true);
+        yield return null;
+        Assert.That(legacy.activeSelf, Is.False);
+        Assert.That(adapter.enabled, Is.False);
+        Assert.That(adapter.pause.gameObject.activeSelf, Is.False);
+        Assert.That(adapter.unpause.gameObject.activeSelf, Is.False);
+        Time.timeScale = 0.5f;
+        PauseMenu.GameIsPaused = false;
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
+        CursorLockMode priorLock = Cursor.lockState;
+        bool priorVisible = Cursor.visible;
+        menu.OpenMenu();
+        Assert.That(Time.timeScale, Is.Zero);
+        Assert.That(PauseMenu.GameIsPaused, Is.True);
+        Assert.That(Cursor.visible, Is.True);
+        Assert.That(menu.MenuPanel.GetComponent<Image>().material, Is.SameAs(Resources.Load<Material>("SettingsSteel")));
+        Assert.That(menu.MenuPanel.GetComponent<RectTransform>().rect.size, Is.EqualTo(new Vector2(720, 580)));
+        menu.MenuPanel.transform.Find("Options & Keybindings").GetComponent<Button>().onClick.Invoke();
+        Assert.That(menu.OptionsPanel.activeSelf, Is.True);
+        menu.ToggleMenu();
+        Assert.That(Time.timeScale, Is.Zero);
+        Assert.That(menu.MenuPanel.activeSelf, Is.True);
+        adapter.ResumeGame();
+        Assert.That(menu.IsMenuOpen, Is.False);
+        Assert.That(menu.MenuPanel.activeInHierarchy, Is.False);
+        Assert.That(Time.timeScale, Is.EqualTo(0.5f));
+        Assert.That(PauseMenu.GameIsPaused, Is.False);
+        Assert.That(Cursor.lockState, Is.EqualTo(priorLock));
+        Assert.That(Cursor.visible, Is.EqualTo(priorVisible));
+        Assert.That(legacy.activeSelf, Is.False, "The legacy adapter must not revive old UI.");
+        menu.OpenMenu();
+        controller.SetActive(false);
+        Assert.That(Time.timeScale, Is.EqualTo(0.5f), "Disabling the owner releases only its own pause.");
+        Assert.That(menu.MenuPanel.activeInHierarchy, Is.False);
     }
 
     [UnityTest]

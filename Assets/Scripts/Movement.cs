@@ -427,6 +427,16 @@ public partial class @Movement: IInputActionCollection2, IDisposable
                     ""interactions"": """",
                     ""initialStateCheck"": false,
                     ""priority"": 0
+                },
+                {
+                    ""name"": ""OpenComms"",
+                    ""type"": ""Button"",
+                    ""id"": ""0b8cf9a4-bf83-4c50-8f04-351280e7f967"",
+                    ""expectedControlType"": ""Button"",
+                    ""processors"": """",
+                    ""interactions"": """",
+                    ""initialStateCheck"": false,
+                    ""priority"": 0
                 }
             ],
             ""bindings"": [
@@ -438,6 +448,17 @@ public partial class @Movement: IInputActionCollection2, IDisposable
                     ""processors"": """",
                     ""groups"": """",
                     ""action"": ""RebindMenu"",
+                    ""isComposite"": false,
+                    ""isPartOfComposite"": false
+                },
+                {
+                    ""name"": """",
+                    ""id"": ""a6c7f1ae-2eea-489c-aa69-d447e3cfd5ca"",
+                    ""path"": ""<Keyboard>/c"",
+                    ""interactions"": """",
+                    ""processors"": """",
+                    ""groups"": """",
+                    ""action"": ""OpenComms"",
                     ""isComposite"": false,
                     ""isPartOfComposite"": false
                 }
@@ -462,6 +483,7 @@ public partial class @Movement: IInputActionCollection2, IDisposable
         // Menu
         m_Menu = asset.FindActionMap("Menu", throwIfNotFound: true);
         m_Menu_RebindMenu = m_Menu.FindAction("RebindMenu", throwIfNotFound: true);
+        m_Menu_OpenComms = m_Menu.FindAction("OpenComms", throwIfNotFound: true);
     }
 
     ~@Movement()
@@ -814,6 +836,7 @@ public partial class @Movement: IInputActionCollection2, IDisposable
     private readonly InputActionMap m_Menu;
     private List<IMenuActions> m_MenuActionsCallbackInterfaces = new List<IMenuActions>();
     private readonly InputAction m_Menu_RebindMenu;
+    private readonly InputAction m_Menu_OpenComms;
     /// <summary>
     /// Provides access to input actions defined in input action map "Menu".
     /// </summary>
@@ -829,6 +852,10 @@ public partial class @Movement: IInputActionCollection2, IDisposable
         /// Provides access to the underlying input action "Menu/RebindMenu".
         /// </summary>
         public InputAction @RebindMenu => m_Wrapper.m_Menu_RebindMenu;
+        /// <summary>
+        /// Provides access to the underlying input action "Menu/OpenComms".
+        /// </summary>
+        public InputAction @OpenComms => m_Wrapper.m_Menu_OpenComms;
         /// <summary>
         /// Provides access to the underlying input action map instance.
         /// </summary>
@@ -858,6 +885,9 @@ public partial class @Movement: IInputActionCollection2, IDisposable
             @RebindMenu.started += instance.OnRebindMenu;
             @RebindMenu.performed += instance.OnRebindMenu;
             @RebindMenu.canceled += instance.OnRebindMenu;
+            @OpenComms.started += instance.OnOpenComms;
+            @OpenComms.performed += instance.OnOpenComms;
+            @OpenComms.canceled += instance.OnOpenComms;
         }
 
         /// <summary>
@@ -872,6 +902,9 @@ public partial class @Movement: IInputActionCollection2, IDisposable
             @RebindMenu.started -= instance.OnRebindMenu;
             @RebindMenu.performed -= instance.OnRebindMenu;
             @RebindMenu.canceled -= instance.OnRebindMenu;
+            @OpenComms.started -= instance.OnOpenComms;
+            @OpenComms.performed -= instance.OnOpenComms;
+            @OpenComms.canceled -= instance.OnOpenComms;
         }
 
         /// <summary>
@@ -998,5 +1031,12 @@ public partial class @Movement: IInputActionCollection2, IDisposable
         /// <seealso cref="UnityEngine.InputSystem.InputAction.performed" />
         /// <seealso cref="UnityEngine.InputSystem.InputAction.canceled" />
         void OnRebindMenu(InputAction.CallbackContext context);
+        /// <summary>
+        /// Method invoked when associated input action "OpenComms" is either <see cref="UnityEngine.InputSystem.InputAction.started" />, <see cref="UnityEngine.InputSystem.InputAction.performed" /> or <see cref="UnityEngine.InputSystem.InputAction.canceled" />.
+        /// </summary>
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.started" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.performed" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.canceled" />
+        void OnOpenComms(InputAction.CallbackContext context);
     }
 }

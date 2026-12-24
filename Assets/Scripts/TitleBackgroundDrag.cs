@@ -87,8 +87,15 @@ public class TitleBackgroundDrag : MonoBehaviour, IPointerDownHandler, IPointerU
             return;
         Vector2 target = objectStart + viewport - pointerStart;
         target = new Vector2(Mathf.Clamp01(target.x), Mathf.Clamp01(target.y));
+        float aspect = (float)Mathf.Max(1, Screen.width) / Mathf.Max(1, Screen.height);
+        if (draggingPlanet)
+        {
+            float margin = 0.27f * Mathf.Min(1f, aspect);
+            target.x = Mathf.Clamp(target.x, margin / aspect, 1f - margin / aspect);
+            target.y = Mathf.Clamp(target.y, margin, 1f - margin);
+        }
         Vector2 motion = target - lastDragPosition;
-        motion.x *= (float)Screen.width / Mathf.Max(1, Screen.height);
+        motion.x *= aspect;
         float distance = motion.magnitude;
         lastDragPosition = target;
         if (draggingPlanet)

@@ -264,6 +264,10 @@ public class PlayerController : MonoBehaviour
     {
         rb = GetComponent<Rigidbody>();
         playerInput = GetComponent<PlayerInput>();
+        GameSettings.LoadBindings(playerInput.actions);
+        GameSettings.Changed += ApplySettings;
+        GameSettings.BindingsChanged += ApplyBindings;
+        GameSettings.Apply();
         col = GetComponent<CapsuleCollider>();
 
         rb.linearDamping = 0f;
@@ -299,13 +303,15 @@ public class PlayerController : MonoBehaviour
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
 
-        holdToCrouch = PlayerPrefs.GetInt("HoldToCrouch", 0) == 1;
+        ApplySettings();
         if (playWakeUp && Application.isPlaying && playerCamera != null && GetComponent<PlayerWakeUp>() == null)
             gameObject.AddComponent<PlayerWakeUp>();
     }
 
     private void OnDestroy()
     {
+        GameSettings.Changed -= ApplySettings;
+        GameSettings.BindingsChanged -= ApplyBindings;
         if (playerInput != null)
         {
             playerInput.actions["Jump"].performed -= OnJump;
@@ -315,14 +321,28 @@ public class PlayerController : MonoBehaviour
 
     public void SetHoldToCrouch(bool isHold)
     {
-        holdToCrouch = isHold;
-        PlayerPrefs.SetInt("HoldToCrouch", isHold ? 1 : 0);
-        PlayerPrefs.Save();
+        GameSettings.SetBool("HoldToCrouch", isHold);
         wantsToCrouch = false;
+    }
+
+    private void ApplySettings()
+    {
+        if (holdToCrouch != GameSettings.HoldToCrouch) wantsToCrouch = false;
+        holdToCrouch = GameSettings.HoldToCrouch;
+        mouseSensitivity = GameSettings.Sensitivity;
+        invertY = GameSettings.InvertY;
+        baseFov = GameSettings.FieldOfView;
+        if (playerCamera != null) playerCamera.fieldOfView = baseFov;
+    }
+
+    private void ApplyBindings()
+    {
+        if (playerInput != null) GameSettings.LoadBindings(playerInput.actions);
     }
 
     private void Update()
     {
+        if (Time.timeScale == 0f) return;
         moveInput = playerInput.actions["Move"].ReadValue<Vector2>();
         lookInput = playerInput.actions["Look"].ReadValue<Vector2>();
 
@@ -871,6 +891,7 @@ public class PlayerController : MonoBehaviour
 
     public void OnJump(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f) return;
         if (!isActiveAndEnabled) return;
         if (context.performed)
         {
@@ -910,6 +931,11 @@ public class PlayerController : MonoBehaviour
 
     public void OnJumpCanceled(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f)
+        {
+            jumpKeyHeld = jumpQueued = jumpPressedInAir = false;
+            return;
+        }
         if (!isActiveAndEnabled) return;
         jumpKeyHeld = false;
         jumpQueued = false;

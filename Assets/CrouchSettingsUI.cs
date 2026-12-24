@@ -13,8 +13,8 @@ public class CrouchSettingUI : MonoBehaviour
         toggleUI = GetComponent<Toggle>();
 
         // Set the UI Toggle visual to match the saved preference
-        bool isHold = PlayerPrefs.GetInt("HoldToCrouch", 0) == 1;
-        toggleUI.isOn = isHold;
+        toggleUI.SetIsOnWithoutNotify(GameSettings.HoldToCrouch);
+        GameSettings.Changed += Refresh;
 
         // Listen for when the player clicks the toggle
         toggleUI.onValueChanged.AddListener(OnToggleChanged);
@@ -22,9 +22,9 @@ public class CrouchSettingUI : MonoBehaviour
 
     private void OnToggleChanged(bool isHold)
     {
-        if (playerController != null)
-        {
-            playerController.SetHoldToCrouch(isHold);
-        }
+        GameSettings.SetBool("HoldToCrouch", isHold);
     }
+
+    private void Refresh() => toggleUI.SetIsOnWithoutNotify(GameSettings.HoldToCrouch);
+    private void OnDestroy() => GameSettings.Changed -= Refresh;
 }

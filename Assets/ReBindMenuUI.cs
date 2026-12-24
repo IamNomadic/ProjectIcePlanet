@@ -2,45 +2,81 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Events;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 public class RebindMenuUI : MonoBehaviour
 {
-    [Header("UI References")]
-    [Tooltip("The parent GameObject of your settings menu/panel.")]
     [SerializeField] private GameObject menuPanel;
-    [SerializeField] private bool allowExitToMenu;
-
-    [Header("Input")]
-    [Tooltip("Optional: Input action to toggle the menu (e.g., Escape).")]
+    [SerializeField] private bool allowExitToMenu = true;
     [SerializeField] private InputActionReference toggleMenuAction;
+    private GameObject runtimeRoot, optionsPanel, exitConfirmation;
+    private Button resumeButton, exitButton, cancelExitButton;
+    private bool isMenuOpen, previousPaused;
+    private float previousTimeScale;
+    private CursorLockMode previousLock;
+    private bool previousVisible;
+    private GameObject previousSelection;
+    private CanvasGroup menuGroup;
 
-    private bool isMenuOpen = false;
-    private GameObject exitConfirmation;
-    private Button exitButton;
-    private Button cancelExitButton;
+    public GameObject MenuPanel => menuPanel;
+    public GameObject OptionsPanel => optionsPanel;
+    public bool IsMenuOpen => isMenuOpen;
 
     private void Start()
     {
-        // Ensure the menu starts closed
+        if (runtimeRoot != null) return;
         if (menuPanel != null)
         {
-            if (allowExitToMenu)
-                CreateExitControls();
-            menuPanel.SetActive(false);
+            if (!transform.IsChildOf(menuPanel.transform)) menuPanel.SetActive(false);
+            else
+            {
+                foreach (Graphic graphic in menuPanel.GetComponentsInChildren<Graphic>(true)) graphic.enabled = false;
+                foreach (Selectable control in menuPanel.GetComponentsInChildren<Selectable>(true)) control.enabled = false;
+            }
         }
-        else if (allowExitToMenu)
-            Debug.LogError("Exit to menu requires a pause menu panel.", this);
+        foreach (PauseMenu legacy in Object.FindObjectsByType<PauseMenu>(FindObjectsInactive.Include))
+            if (legacy.gameObject.scene == gameObject.scene) legacy.UseRuntimeMenu(this);
+        runtimeRoot = new GameObject("Runtime Pause UI", typeof(RectTransform), typeof(Canvas),
+            typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(Image));
+        SceneManager.MoveGameObjectToScene(runtimeRoot, gameObject.scene);
+        Canvas canvas = runtimeRoot.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 100;
+        CanvasScaler scaler = runtimeRoot.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.matchWidthOrHeight = 0.5f;
+        runtimeRoot.GetComponent<Image>().color = new Color(0.005f, 0.01f, 0.02f, 0.8f);
+        if (EventSystem.current == null)
+        {
+            GameObject events = new GameObject("Pause EventSystem", typeof(EventSystem), typeof(InputSystemUIInputModule));
+            events.transform.SetParent(transform, false);
+        }
+        menuPanel = Rect("Pause Panel", runtimeRoot.transform, Vector2.zero, new Vector2(720, 580)).gameObject;
+        Image backplate = menuPanel.AddComponent<Image>();
+        backplate.material = Resources.Load<Material>("SettingsSteel");
+        backplate.color = Color.white;
+        menuGroup = menuPanel.AddComponent<CanvasGroup>();
+        Label("PAUSED", menuPanel.transform, new Vector2(0, 200), new Vector2(600, 64), 42);
+        resumeButton = Button("Resume", menuPanel.transform, new Vector2(0, 85), new Vector2(470, 58), CloseMenu);
+        Button("Options & Keybindings", menuPanel.transform, new Vector2(0, 0), new Vector2(470, 58), OpenOptions);
+        if (allowExitToMenu)
+        {
+            exitButton = Button("Exit to Menu", menuPanel.transform, new Vector2(0, -85), new Vector2(470, 58), RequestExit);
+            BuildConfirmation();
+        }
+        Label("ESCAPE  /  BACK", menuPanel.transform, new Vector2(0, -215), new Vector2(600, 36), 18);
+        BuildOptions();
+        runtimeRoot.SetActive(false);
     }
 
     private void OnEnable()
     {
-        if (toggleMenuAction != null)
-        {
-            toggleMenuAction.action.Enable();
-            toggleMenuAction.action.performed += OnToggleMenu;
-        }
+        if (toggleMenuAction == null) return;
+        toggleMenuAction.action.Enable();
+        toggleMenuAction.action.performed += OnToggleMenu;
     }
 
     private void OnDisable()
@@ -50,148 +86,132 @@ public class RebindMenuUI : MonoBehaviour
             toggleMenuAction.action.performed -= OnToggleMenu;
             toggleMenuAction.action.Disable();
         }
+        CloseMenu();
     }
 
     private void Update()
     {
-        // Fallback: If no input action is assigned, use the Escape key directly
+        if (BlocksInput()) return;
         if (toggleMenuAction == null && Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
-        {
             ToggleMenu();
-        }
     }
+
+    private static bool BlocksInput() => GameOptionsUI.BlocksPauseInput || RebindButton.BlocksPauseInput
+        || PlayerCommunications.BlocksPauseInput;
 
     private void OnToggleMenu(InputAction.CallbackContext context)
     {
-        ToggleMenu();
+        if (!BlocksInput()) ToggleMenu();
     }
 
     public void ToggleMenu()
     {
-        if (isMenuOpen && exitConfirmation != null && exitConfirmation.activeSelf)
+        if (GameOptionsUI.IsRebinding || RebindButton.IsRebinding) return;
+        if (!isMenuOpen) { OpenMenu(); return; }
+        if (optionsPanel.activeSelf)
         {
-            CancelExit();
+            if (optionsPanel.GetComponent<GameOptionsUI>().TryCloseCrosshairSettings()) return;
+            optionsPanel.SetActive(false);
+            menuPanel.SetActive(true);
+            Select(resumeButton.gameObject);
             return;
         }
-
-        isMenuOpen = !isMenuOpen;
-
-        if (menuPanel != null)
-        {
-            menuPanel.SetActive(isMenuOpen);
-        }
-
-        if (isMenuOpen)
-        {
-            // Pause the physics/gameplay and free the cursor to click buttons
-            Time.timeScale = 0f;
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
-        }
-        else
-        {
-            // Resume the game and lock the cursor back to the game window
-            Time.timeScale = 1f;
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
-        }
+        if (exitConfirmation != null && exitConfirmation.activeSelf) { CancelExit(); return; }
+        CloseMenu();
     }
 
-    // Helper methods if you want to hook up a dedicated "Close" or "Resume" UI button
     public void OpenMenu()
     {
-        if (!isMenuOpen) ToggleMenu();
+        if (isMenuOpen || GameOptionsUI.IsRebinding || RebindButton.IsRebinding) return;
+        if (runtimeRoot == null) Start();
+        previousTimeScale = Time.timeScale;
+        previousPaused = PauseMenu.GameIsPaused;
+        previousLock = Cursor.lockState;
+        previousVisible = Cursor.visible;
+        previousSelection = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+        isMenuOpen = true;
+        Time.timeScale = 0;
+        PauseMenu.GameIsPaused = true;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        runtimeRoot.SetActive(true);
+        menuPanel.SetActive(true);
+        optionsPanel.SetActive(false);
+        if (exitConfirmation != null) exitConfirmation.SetActive(false);
+        menuGroup.interactable = true;
+        Select(resumeButton.gameObject);
     }
 
     public void CloseMenu()
     {
         if (!isMenuOpen) return;
+        isMenuOpen = false;
+        if (menuPanel != null) menuPanel.SetActive(false);
+        if (runtimeRoot != null) runtimeRoot.SetActive(false);
         if (exitConfirmation != null) exitConfirmation.SetActive(false);
-        ToggleMenu();
+        if (optionsPanel != null) optionsPanel.SetActive(false);
+        if (menuGroup != null) menuGroup.interactable = true;
+        Time.timeScale = previousTimeScale;
+        PauseMenu.GameIsPaused = previousPaused;
+        Cursor.lockState = previousLock;
+        Cursor.visible = previousVisible;
+        Select(previousSelection != null && previousSelection.activeInHierarchy ? previousSelection : null);
+        previousSelection = null;
     }
 
-    private void CreateExitControls()
+    private void OpenOptions()
     {
-        RectTransform panel = menuPanel.transform as RectTransform;
-        if (panel == null)
-        {
-            Debug.LogError("Exit to menu requires a UI RectTransform panel.", this);
-            return;
-        }
+        menuPanel.SetActive(false);
+        optionsPanel.SetActive(true);
+        optionsPanel.transform.SetAsLastSibling();
+        Select(optionsPanel.GetComponentInChildren<Button>().gameObject);
+    }
 
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        exitButton = CreateButton("Exit to Menu", panel, new Vector2(0f, 35f),
-            new Vector2(180f, 40f), ShowExitConfirmation);
-        RectTransform exitRect = (RectTransform)exitButton.transform;
-        exitRect.anchorMin = exitRect.anchorMax = new Vector2(0.5f, 0f);
-        exitButton.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+    private void BuildOptions()
+    {
+        optionsPanel = Rect("Shared Options", runtimeRoot.transform, Vector2.zero, Vector2.zero).gameObject;
+        Stretch((RectTransform)optionsPanel.transform);
+        optionsPanel.AddComponent<Image>().color = new Color(0.01f, 0.03f, 0.07f, 0.98f);
+        optionsPanel.AddComponent<GameOptionsUI>().Build(optionsPanel.transform);
+        Label("OPTIONS", optionsPanel.transform, new Vector2(0, 430), new Vector2(600, 64), 42);
+        Button("Back to Pause", optionsPanel.transform, new Vector2(0, -440), new Vector2(440, 54), ToggleMenu);
+        optionsPanel.SetActive(false);
+    }
 
-        exitConfirmation = new GameObject("Exit Confirmation", typeof(RectTransform), typeof(Image),
-            typeof(LayoutElement));
-        exitConfirmation.transform.SetParent(panel, false);
-        exitConfirmation.GetComponent<LayoutElement>().ignoreLayout = true;
-        RectTransform overlay = (RectTransform)exitConfirmation.transform;
-        overlay.anchorMin = Vector2.zero;
-        overlay.anchorMax = Vector2.one;
-        overlay.offsetMin = overlay.offsetMax = Vector2.zero;
-        exitConfirmation.GetComponent<Image>().color = new Color(0.04f, 0.05f, 0.07f, 0.97f);
-        CreateLabel("Are you sure you want to exit to the main menu?", overlay,
-            new Vector2(0f, 35f), new Vector2(420f, 90f), font);
-        Button confirmButton = CreateButton("Yes, exit", overlay, new Vector2(-85f, -45f), new Vector2(150f, 40f),
-            ConfirmExit);
-        cancelExitButton = CreateButton("Cancel", overlay, new Vector2(85f, -45f),
-            new Vector2(150f, 40f), CancelExit);
-        Navigation confirmNavigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnRight = cancelExitButton };
-        Navigation cancelNavigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnLeft = confirmButton };
-        confirmButton.navigation = confirmNavigation;
-        cancelExitButton.navigation = cancelNavigation;
+    private void BuildConfirmation()
+    {
+        exitConfirmation = Rect("Exit Confirmation", menuPanel.transform, Vector2.zero, Vector2.zero).gameObject;
+        Stretch((RectTransform)exitConfirmation.transform);
+        Image backplate = exitConfirmation.AddComponent<Image>();
+        backplate.material = Resources.Load<Material>("SettingsSteel");
+        backplate.color = Color.white;
+        exitConfirmation.AddComponent<CanvasGroup>().ignoreParentGroups = true;
+        Label("EXIT TO TITLE?", exitConfirmation.transform, new Vector2(0, 95), new Vector2(640, 64), 32);
+        Label("Your current run will end.", exitConfirmation.transform, new Vector2(0, 30), new Vector2(640, 44), 20);
+        Button confirm = Button("Yes, exit", exitConfirmation.transform, new Vector2(-145, -70), new Vector2(240, 58), ConfirmExit);
+        cancelExitButton = Button("Cancel", exitConfirmation.transform, new Vector2(145, -70), new Vector2(240, 58), CancelExit);
+        confirm.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnRight = cancelExitButton };
+        cancelExitButton.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnLeft = confirm };
         exitConfirmation.SetActive(false);
     }
 
-    private Button CreateButton(string label, Transform parent, Vector2 position, Vector2 size, UnityAction action)
+    public void RequestExit()
     {
-        GameObject buttonObject = new GameObject(label, typeof(RectTransform), typeof(Image), typeof(Button));
-        buttonObject.transform.SetParent(parent, false);
-        RectTransform rect = (RectTransform)buttonObject.transform;
-        rect.anchoredPosition = position;
-        rect.sizeDelta = size;
-        Image image = buttonObject.GetComponent<Image>();
-        image.color = new Color(0.2f, 0.24f, 0.28f, 1f);
-        Button button = buttonObject.GetComponent<Button>();
-        button.targetGraphic = image;
-        button.onClick.AddListener(action);
-        CreateLabel(label, rect, Vector2.zero, size, Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));
-        return button;
-    }
-
-    private static void CreateLabel(string text, Transform parent, Vector2 position, Vector2 size, Font font)
-    {
-        GameObject labelObject = new GameObject("Label", typeof(RectTransform), typeof(Text));
-        labelObject.transform.SetParent(parent, false);
-        RectTransform rect = (RectTransform)labelObject.transform;
-        rect.anchoredPosition = position;
-        rect.sizeDelta = size;
-        Text label = labelObject.GetComponent<Text>();
-        label.font = font;
-        label.text = text;
-        label.fontSize = 20;
-        label.alignment = TextAnchor.MiddleCenter;
-        label.color = Color.white;
-        label.raycastTarget = false;
-    }
-
-    private void ShowExitConfirmation()
-    {
+        if (!allowExitToMenu || GameOptionsUI.IsRebinding || RebindButton.IsRebinding) return;
+        OpenMenu();
+        optionsPanel.SetActive(false);
+        menuPanel.SetActive(true);
+        menuGroup.interactable = false;
         exitConfirmation.SetActive(true);
-        if (EventSystem.current != null)
-            EventSystem.current.SetSelectedGameObject(cancelExitButton.gameObject);
+        exitConfirmation.transform.SetAsLastSibling();
+        Select(cancelExitButton.gameObject);
     }
 
     private void CancelExit()
     {
         exitConfirmation.SetActive(false);
-        if (EventSystem.current != null)
-            EventSystem.current.SetSelectedGameObject(exitButton.gameObject);
+        menuGroup.interactable = true;
+        Select(exitButton.gameObject);
     }
 
     private void ConfirmExit()
@@ -201,11 +221,68 @@ public class RebindMenuUI : MonoBehaviour
             Debug.LogError("Cannot return to menu: the Title scene is not in the build settings.", this);
             return;
         }
-
-        Time.timeScale = 1f;
+        CloseMenu();
+        Time.timeScale = 1;
         PauseMenu.GameIsPaused = false;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         SceneManager.LoadScene("Title");
+    }
+
+    private void OnDestroy()
+    {
+        CloseMenu();
+        if (runtimeRoot == null) return;
+        if (Application.isPlaying) Destroy(runtimeRoot);
+        else DestroyImmediate(runtimeRoot);
+    }
+
+    private static void Select(GameObject target)
+    {
+        if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(target);
+    }
+
+    private static RectTransform Rect(string name, Transform parent, Vector2 position, Vector2 size)
+    {
+        GameObject obj = new GameObject(name, typeof(RectTransform));
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = (RectTransform)obj.transform;
+        rect.anchoredPosition = position;
+        rect.sizeDelta = size;
+        return rect;
+    }
+
+    private static void Stretch(RectTransform rect)
+    {
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = rect.offsetMax = Vector2.zero;
+    }
+
+    private static Button Button(string text, Transform parent, Vector2 position, Vector2 size, UnityAction action)
+    {
+        RectTransform rect = Rect(text, parent, position, size);
+        Image image = rect.gameObject.AddComponent<Image>();
+        image.material = Resources.Load<Material>("CommsSteel");
+        image.color = Color.white;
+        Button button = rect.gameObject.AddComponent<Button>();
+        button.onClick.AddListener(action);
+        Label(text.ToUpperInvariant(), rect, Vector2.zero, size - new Vector2(20, 4), 20);
+        return button;
+    }
+
+    private static void Label(string text, Transform parent, Vector2 position, Vector2 size, int fontSize)
+    {
+        RectTransform rect = Rect("Label", parent, position, size);
+        Text label = rect.gameObject.AddComponent<Text>();
+        label.text = text;
+        label.fontSize = fontSize;
+        label.alignment = TextAnchor.MiddleCenter;
+        label.color = Color.white;
+        label.raycastTarget = false;
+        label.resizeTextForBestFit = true;
+        label.resizeTextMinSize = Mathf.Min(14, fontSize);
+        label.resizeTextMaxSize = fontSize;
+        UIFontSettings.Bind(label, text == "PAUSED" || text == "OPTIONS" ? UIFontRole.Title : UIFontRole.Buttons);
     }
 }
