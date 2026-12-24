@@ -1,0 +1,227 @@
+name: WebGL Build and Website Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_website:
+        description: Open a website PR with the tested build (main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webgl-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/webgl_artifact.py project
+
+  unity:
+    needs: configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: Check Unity licensing prerequisites
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        shell: bash
+        run: |
+          if [[ -z "$UNITY_EMAIL" || -z "$UNITY_PASSWORD" || ( -z "$UNITY_LICENSE" && -z "$UNITY_SERIAL" ) ]]; then
+            echo "::error::Configure UNITY_EMAIL, UNITY_PASSWORD and UNITY_LICENSE (Personal) or UNITY_SERIAL (Pro) in repository Actions secrets. See REMOTE_WEBGL.md. Fork PRs cannot access these secrets."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - run: git lfs fsck
+      - uses: actions/cache@v4
+        with:
+          path: Library
+          key: Unity-WebGL-${{ hashFiles('ProjectSettings/ProjectVersion.txt') }}-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Unity-WebGL-${{ hashFiles('ProjectSettings/ProjectVersion.txt') }}-
+      - name: Run existing Unity EditMode tests
+        uses: game-ci/unity-test-runner@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          testMode: editmode
+          customImage: unityci/editor:ubuntu-6000.5.8f1-webgl-3
+          coverageEnabled: false
+          artifactsPath: test-artifacts
+          githubToken: ${{ github.token }}
+      - name: Verify tests were discovered and passed
+        run: python3 .github/scripts/webgl_artifact.py tests test-artifacts
+      - name: Preserve Unity test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-test-results
+          path: test-artifacts
+          if-no-files-found: warn
+      - name: Build WebGL
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          targetPlatform: WebGL
+          customImage: unityci/editor:ubuntu-6000.5.8f1-webgl-3
+          buildName: permafrost-web
+          buildsPath: build
+          versioning: None
+      - name: Validate deployable build
+        run: python3 .github/scripts/webgl_artifact.py build build/WebGL
+      - uses: actions/upload-artifact@v4
+        with:
+          name: permafrost-webgl
+          path: |
+            build/WebGL
+            !build/WebGL/**/*_BurstDebugInformation_DoNotShip/**
+            !build/WebGL/**/*_BackUpThisFolder_ButDontShipItWithYourGame/**
+          if-no-files-found: error
+          retention-days: 14
+
+  browser:
+    needs: unity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IamNomadic/IamNomadic.github.io
+          ref: main
+          path: website
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: permafrost-webgl
+          path: build/WebGL
+      - name: Assemble the existing website with the new game
+        run: python3 .github/scripts/webgl_artifact.py stage build/WebGL website/permafrost-web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: .github/browser-tests/package-lock.json
+      - name: Install browser test dependencies
+        working-directory: .github/browser-tests
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Test game initialization inside the website
+        working-directory: .github/browser-tests
+        run: npm test
+      - name: Preserve browser report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-browser-results
+          path: |
+            .github/browser-tests/playwright-report
+            .github/browser-tests/test-results
+          if-no-files-found: warn
+
+  website-pr:
+    needs: browser
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_website
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: website-publishing
+    steps:
+      - name: Check website publishing prerequisites
+        env:
+          SITE_PUBLISH_TOKEN: ${{ secrets.SITE_PUBLISH_TOKEN }}
+          FONT_REDISTRIBUTION_APPROVED: ${{ vars.FONT_REDISTRIBUTION_APPROVED }}
+        shell: bash
+        run: |
+          if [[ -z "$SITE_PUBLISH_TOKEN" ]]; then
+            echo "::error::Configure SITE_PUBLISH_TOKEN for IamNomadic/IamNomadic.github.io with Contents and Pull requests read/write access."
+            exit 1
+          fi
+          if [[ "$FONT_REDISTRIBUTION_APPROVED" != "true" ]]; then
+            echo "::error::Resolve font embedding/redistribution rights (FONT_NOTICES.txt), then set FONT_REDISTRIBUTION_APPROVED=true in the website-publishing environment."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refuse to publish an outdated source revision
+        shell: bash
+        run: |
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::Source main changed during this run. Run the workflow again on the latest main."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: IamNomadic/IamNomadic.github.io
+          ref: main
+          path: website
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: permafrost-webgl
+          path: build/WebGL
+      - run: python3 .github/scripts/webgl_artifact.py stage build/WebGL website/permafrost-web
+      - name: Open a reviewed website update
+        id: website
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.SITE_PUBLISH_TOKEN }}
+          path: website
+          base: main
+          branch: deploy/permafrost-${{ github.sha }}
+          add-paths: permafrost-web
+          commit-message: |
+            Update PermaFrost WebGL from ${{ github.sha }}
+
+            Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+          title: Update PermaFrost with tested WebGL build
+          body: |
+            Built from IamNomadic/ProjectIcePlanet@${{ github.sha }}.
+
+            Unity EditMode tests, build validation, and Chromium initialization inside
+            `play-permafrost.html` passed in the [source workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+
+            Only `permafrost-web` is replaced. Debug-only folders are not shipped.
+            Review the browser screenshots and manually check gameplay, controls,
+            audio, settings, and performance before merging this PR to publish.
+      - name: Record website PR
+        env:
+          PR_URL: ${{ steps.website.outputs.pull-request-url }}
+        run: |
+          if [[ -n "$PR_URL" ]]; then
+            echo "Website PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The website already contains this build; no update was necessary." >> "$GITHUB_STEP_SUMMARY"
+          fi
